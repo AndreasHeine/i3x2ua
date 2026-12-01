@@ -3,7 +3,7 @@
 # only the dist output is copied into the nginx layer - node/npm never reach the runtime.
 # Digest-pinned like the gateway image (Dockerfile), so the proxy compiles the SPA with the same
 # Node the published image uses and neither tag can move underneath a build.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS frontend
+FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS frontend
 
 WORKDIR /app/frontend
 

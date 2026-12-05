@@ -16,7 +16,8 @@ RUN --mount=type=cache,target=/root/.npm npm run build
 
 FROM nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
-RUN apk add --no-cache apache2-utils
+RUN apk upgrade --no-cache \
+    && apk add --no-cache apache2-utils
 
 # Same checkout as the backend image, so the hashed asset names the prerendered pages
 # reference always exist here. The build context is the repository root (docker-compose.yml

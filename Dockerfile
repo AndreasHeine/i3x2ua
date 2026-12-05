@@ -59,10 +59,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache \
         ca-certificates \
         tini \
-    && apk upgrade --no-cache \
     && rm -rf \
         /usr/local/lib/python3.15/site-packages/pip \
         /usr/local/lib/python3.15/site-packages/pip-*.dist-info \

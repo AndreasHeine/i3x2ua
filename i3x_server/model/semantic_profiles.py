@@ -79,13 +79,22 @@ class ResolvedProfileSet:
 # §20.1-20.2. The Machinery types derive from the DI namespace (OPC 10000-100 §4.4.1).
 _MACHINERY_NAMESPACE_URI = "http://opcfoundation.org/UA/Machinery/"
 
+# Reference classification for the generic profile (OPC UA Part 3, ReferenceTypes):
+# - hierarchy_references: determine tree edges; the model exposes the selected parent-child
+#   relationship as HasParent/HasChildren.
+# - composition_references: determine composition edges; the model exposes them as
+#   ComponentOf/HasComponent, separately from the hierarchy edge.
+# - graph_references: preserve relationships as named graph edges instead of folding them
+#   into the tree or composition structure. This includes event/notifier references.
+# Matching uses the reference type and its ancestry; tuple order is not significant.
 _GENERIC_PROFILE = SemanticProfile(
     profile_id="generic",
     priority=10,
+    # The generic profile does not constrain the namespace URI, allowing it to match any type definition hierarchy.
     namespace_uri="",
-    hierarchy_references=("Organizes", "HasChild", "HierarchicalReferences"),
-    composition_references=("HasComponent", "HasOrderedComponent", "HasProperty", "PropertyOf"),
-    graph_references=("NonHierarchicalReferences", "GeneratesEvent", "HasEventSource"),
+    hierarchy_references=("Organizes", "HasAddIn", "HasChild", "HierarchicalReferences"),
+    composition_references=("HasComponent", "HasOrderedComponent", "HasStructuredComponent", "HasProperty"),
+    graph_references=("NonHierarchicalReferences", "HasEventSource", "HasNotifier"),
 )
 
 _MACHINERY_PROFILE = SemanticProfile(

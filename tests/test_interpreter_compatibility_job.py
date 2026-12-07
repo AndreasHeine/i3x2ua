@@ -1,9 +1,11 @@
 """The interpreters the pinned libraries claim to support must actually be exercised.
 
 ``asyncua==2.2.0`` and ``uvicorn==0.55.0`` ship classifiers up to **3.15**, and the image ships
-``python:3.15.2-alpine`` - so the ceiling of both claims is inside ``requires-python`` and runs in
-the coverage matrix. The compatibility job still runs that ceiling against the dependency list, and
-the claim comparison is the same script an operator can run locally.
+``python:3.15.2-alpine`` - so the ceiling of both claims is inside ``requires-python`` and is
+exercised by the coverage matrix itself. A dedicated compatibility job existed while the ceiling
+was below the project's floor (``asyncua`` 2.1 claimed 3.13), where the project could not be
+installed; once the ceiling moved inside the range the job was removed and the matrix carries the
+claim. The claim comparison remains a script an operator can run locally.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ QUALITY = (PROJECT_ROOT / ".github" / "workflows" / "quality.yml").read_text(enc
 DOCKERFILE = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
 PYPROJECT = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
 PYPROJECT_REQUIRES = re.search(r'requires-python = "([^"]+)"', PYPROJECT).group(1)  # type: ignore[union-attr]
-JOB = "interpreter-compatibility"
+JOB = "pytest"
 
 # The libraries the gateway reaches into most: asyncua's internals are used by recovery.py, and
 # uvicorn owns the server loop the SSE streams run on.
@@ -54,60 +56,57 @@ def _claimed_ceiling() -> str:
     return min(ceilings)
 
 
-def test_the_workflow_runs_the_interpreter_the_libraries_claim() -> None:
-    """Neither library declares the shipped interpreter, so the interpreter they do declare runs too."""
+def test_the_coverage_matrix_runs_the_interpreter_the_libraries_claim() -> None:
+    """The claimed ceiling is inside requires-python, so the matrix itself must run it."""
     block = _job_block(JOB)
 
-    assert f'python-version: "{_claimed_ceiling()}"' in block, (
-        f"the job must run the ceiling {CLAIMED} declare, not a version chosen by hand"
+    assert f'"{_claimed_ceiling()}"' in block, (
+        f"the matrix must run the ceiling {CLAIMED} declare, not a version chosen by hand"
     )
     assert "timeout-minutes: " in block, "quality jobs bound their runtime"
     assert "ubuntu-26.04" in block, "quality jobs run on the pinned runner image"
 
 
-def test_the_job_installs_the_declared_dependencies_without_the_project() -> None:
-    """``uv sync --frozen`` resolves against ``requires-python``, which excludes that interpreter."""
+def test_the_matrix_installs_the_project_from_the_lockfile() -> None:
+    """Every matrix interpreter is inside requires-python, so the frozen project install works."""
     block = _job_block(JOB)
 
-    assert "-r pyproject.toml" in block, "the dependency list must come from pyproject.toml, not a copied pin list"
-    assert "run: uv sync" not in block, "the project itself cannot be installed outside requires-python"
+    assert "uv sync" in block, "the project itself must be installed to run the suite"
+    assert "--frozen" in block, "the suite must run against the locked environment"
 
 
-def test_the_job_runs_the_suite_and_the_claim_check() -> None:
+def test_the_matrix_runs_the_suite_that_exercises_the_claimed_paths() -> None:
     """The libraries' claim is only verified if the gateway's transport and server paths run there."""
     block = _job_block(JOB)
 
-    assert re.search(r"python -m pytest", block), "the suite must exercise the asyncua and uvicorn paths"
-    assert "scripts/check_interpreter_compatibility.py" in block, "the claims must be compared with what runs"
-    assert "id-token" not in block, "only the coverage job may mint an OIDC token"
+    assert re.search(r"uv run pytest", block), "the suite must exercise the asyncua and uvicorn paths"
 
 
 def test_the_job_builds_the_frontend_the_suite_serves() -> None:
-    """Regression: without ``dist`` every page route answers 404, so the suite cannot pass there.
+    """Regression: without ``dist`` every page route answers 404, so the suite cannot pass.
 
     ``install_frontend`` serves the prerendered bundle from ``dist/`` and logs "Frontend dist
-    directory not found" when it is missing; the compatibility job inherited the pytest job's suite
-    but not its frontend build, and the eight page tests failed with 404 on the claimed interpreter.
+    directory not found" when it is missing; the suite cannot pass without the bundle.
     """
     block = _job_block(JOB)
 
     assert "npm ci" in block, "the frontend's locked dependencies must be installed"
     assert "npm run build" in block, "the suite serves the prerendered pages from dist/"
     assert "cache-dependency-path: frontend/package-lock.json" in block, "node caching keys off the frontend lock"
-    assert block.index("npm run build") < block.index("python -m pytest"), "the bundle must exist before the suite runs"
+    assert block.index("npm run build") < block.index("uv run pytest"), "the bundle must exist before the suite runs"
 
 
-def test_the_job_comment_quotes_the_declared_range() -> None:
-    """Regression: the comment explains why the interpreter is below the project's floor."""
+def test_the_matrix_comment_quotes_the_shipped_interpreter() -> None:
+    """Regression: the comment explains why the matrix interpreters are what they are."""
     block = _job_block(JOB)
-    declared = re.search(r'requires-python = "([^"]+)"', PYPROJECT)
-    assert declared is not None, "pyproject must declare requires-python"
-    assert declared.group(1) in block, "the comment must quote the range pyproject declares"
+    shipped = image_interpreter()
+    assert shipped is not None, "the Dockerfile must name the interpreter the image ships"
+    assert shipped in block, "the comment must name the interpreter the image ships"
 
 
-def test_the_claimed_interpreter_is_not_added_to_the_coverage_matrix() -> None:
+def test_the_coverage_matrix_only_runs_interpreters_requires_python_allows() -> None:
     """The matrix installs the project, so it may only contain interpreters requires-python allows."""
-    matrix = re.search(r"python-version: \[([^\]]+)\]", _job_block("pytest"))
+    matrix = re.search(r"python-version: \[([^\]]+)\]", _job_block(JOB))
     assert matrix is not None, "the pytest job must keep its interpreter matrix"
     for interpreter in re.findall(r'"([\d.]+)"', matrix.group(1)):
         assert satisfies_clauses(interpreter, PYPROJECT_REQUIRES), f"{interpreter} is outside requires-python"

@@ -115,7 +115,7 @@ class _ContinuationInternalServer(InternalServer):
 
 
 class _BrowseNextProcessor(UaProcessor):
-    """Dispatch BrowseNext to the session; asyncua 2.1's processor never does.
+    """Dispatch BrowseNext to the session; asyncua 2.1's processor never did (2.2 does).
 
     Unknown service typeids are rejected by the permission check before the dispatch
     chain, so the request is intercepted in ``_process_message`` exactly like the

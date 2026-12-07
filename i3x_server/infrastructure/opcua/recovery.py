@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from asyncua import ua
 from asyncua.client.client import Client, _supervisor_owns_requests
 from asyncua.client.ua_client import UaClient, UaClientState
+from asyncua.client.ua_session import UaSession
 from asyncua.common.shortcuts import Shortcuts
 from asyncua.common.utils import Buffer
 from asyncua.ua.status_codes import StatusCodes
@@ -64,8 +65,9 @@ class _RecoveryUaClient(UaClient):
         self,
         request: Any,
         timeout: float | None = None,
-        # asyncua annotates byte-valued MessageType constants as MessageType.
-        message_type: ua.MessageType = cast(ua.MessageType, ua.MessageType.SecureMessage),
+        message_type: ua.MessageType = ua.MessageType.SecureMessage,
+        *,
+        session: UaSession | None = None,
     ) -> Buffer:
         supervisor_request = _supervisor_owns_requests.get()
         # Readiness must be checked before acquiring a slot, not only in the protocol hook.
@@ -76,25 +78,44 @@ class _RecoveryUaClient(UaClient):
             if supervisor_request or isinstance(request, ua.PublishRequest):
                 if self.protocol is None:
                     raise ConnectionError("Connection is not open")
-                return await self.protocol.send_request(request, timeout, message_type)
+                if session is None:
+                    return await self.protocol.send_request(request, timeout, message_type)
+                hook = self.protocol.pre_request_hook if self.protocol is not None else self._pre_request_hook
+                if hook is not None:
+                    await hook()
+                return await self.protocol.send_request(
+                    request,
+                    timeout,
+                    message_type,
+                    authentication_token=session.authentication_token,
+                    skip_pre_request_hook=True,
+                )
             request_timeout = self._timeout if timeout is None else timeout
             return await asyncio.wait_for(
-                self._send_application_request(request, timeout, message_type), timeout=request_timeout or None
+                self._send_application_request(request, timeout, message_type, session), timeout=request_timeout or None
             )
 
     async def _send_application_request(
-        self, request: Any, timeout: float | None, message_type: ua.MessageType
+        self, request: Any, timeout: float | None, message_type: ua.MessageType, session: UaSession | None
     ) -> Buffer:
         async with self._request_semaphore:
             if self.protocol is None:
                 raise ConnectionError("Connection is not open")
-            return await self.protocol.send_request(request, timeout, message_type)
+            if session is None:
+                return await self.protocol.send_request(request, timeout, message_type)
+            return await self.protocol.send_request(
+                request,
+                timeout,
+                message_type,
+                authentication_token=session.authentication_token,
+                skip_pre_request_hook=True,
+            )
 
 
 class _SupervisedAsyncuaClient(Client):
     """asyncua client that reports when its connection supervisor completed a reconnect.
 
-    asyncua is pinned to 2.1.0: the request scheduler and supervisor context are
+    asyncua is pinned to 2.2.0: the request scheduler and supervisor context are
     private integration points, as is the post-subscription `_finalize_reconnect` hook.
     """
 

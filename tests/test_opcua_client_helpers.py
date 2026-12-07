@@ -11,6 +11,7 @@ import pytest
 from asyncua import ua
 from asyncua.client.client import Client
 from asyncua.client.ua_client import UaClient, UaClientState
+from asyncua.client.ua_session import UaSession
 from asyncua.common.subscription import Subscription
 from asyncua.common.utils import Buffer
 from asyncua.ua.attribute_ids import AttributeIds
@@ -2075,6 +2076,46 @@ async def test_publish_does_not_occupy_application_request_budget(monkeypatch: p
     finally:
         release.set()
         await publish
+
+
+@pytest.mark.asyncio
+async def test_session_requests_forward_authentication_token_and_skip_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncua 2.2 passes an explicit session; the override must hand its token to the protocol.
+
+    Without this the request would carry the default token and run the readiness hook a
+    second time, so session-scoped service calls (activate/close, publish) would be sent
+    against the wrong session.
+    """
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    transport = client.raw_client.uaclient
+    protocol = transport._make_protocol()
+    transport._set_state(UaClientState.CONNECTED)
+    session = UaSession(transport)
+    session.authentication_token = ua.NodeId(ua.Int32(42))
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    async def send(
+        request: Any,
+        timeout: float | None = None,
+        message_type: bytes = ua.MessageType.SecureMessage,
+        *,
+        authentication_token: Any = None,
+        skip_pre_request_hook: bool = False,
+    ) -> Buffer:
+        calls.append(
+            (request, {"authentication_token": authentication_token, "skip_pre_request_hook": skip_pre_request_hook})
+        )
+        return Buffer(b"")
+
+    monkeypatch.setattr(protocol, "send_request", send)
+    # Application request: still budgeted, but carries the session token.
+    await transport._send_request(ua.ReadRequest(), session=session)
+    # Publish bypasses the application budget and must carry the token too.
+    await transport._send_request(ua.PublishRequest(), session=session)
+    assert [type(request).__name__ for request, _ in calls] == ["ReadRequest", "PublishRequest"]
+    for _, kwargs in calls:
+        assert kwargs["authentication_token"] == session.authentication_token
+        assert kwargs["skip_pre_request_hook"] is True
 
 
 @pytest.mark.asyncio

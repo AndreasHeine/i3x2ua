@@ -54,7 +54,7 @@ On startup, the fixture also reads back a few raw history points from each signa
 ## Historical writes
 
 The fixture installs its own HistoryUpdate request dispatch and in-memory history
-manager because asyncua 2.1.0 does not implement this server-side service. No
+manager because asyncua 2.2.0 does not implement this server-side service. No
 installed asyncua files or gateway behavior are patched.
 
 Historized fixture signals expose both `HistoryRead` and `HistoryWrite` in

@@ -1,6 +1,6 @@
 [project]
 name = "i3x2ua"
-version = "1.20.0"
+version = "1.21.0"
 description = "The i3X API Gateway for OPC UA"
 license = { file = "LICENSE" }
 requires-python = ">=3.14,<3.16"
@@ -12,7 +12,7 @@ dependencies = [
     # (.github/renovate.json): infrastructure/opcua/recovery.py and conf-test-server/server.py
     # depend on asyncua's internal state, so a bump is a deliberate change tested against the
     # conformance suite.
-    "asyncua==2.1.0",
+    "asyncua==2.2.0",
     "fastapi==0.165.2",
     "jsonschema[format]>=4.23.0",
     "prometheus-client>=0.26.0",

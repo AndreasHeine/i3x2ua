@@ -20,7 +20,7 @@ from asyncua import ua
 from asyncua.server.server import Server
 from asyncua.ua.attribute_ids import AttributeIds
 from asyncua.ua.status_codes import StatusCodes
-from asyncua.ua.uaerrors import BadNodeIdUnknown, BadUnexpectedError, BadUserAccessDenied
+from asyncua.ua.uaerrors import BadNodeIdUnknown, BadNotWritable, BadUnexpectedError, BadUserAccessDenied
 
 from i3x_server.infrastructure.opcua.client import OpcUaClient
 
@@ -65,7 +65,11 @@ async def _contract_server(unused_tcp_port: int) -> AsyncIterator[tuple[Server, 
     await mixed.write_attribute(AttributeIds.AccessLevel, ua.DataValue(ua.Variant(3, ua.VariantType.Byte)))
     await mixed.write_attribute(AttributeIds.UserAccessLevel, ua.DataValue(ua.Variant(1, ua.VariantType.Byte)))
     await machine.add_method(
-        ua.NodeId(ua.String("Multiply"), ns), "Multiply", _multiply, [ua.VariantType.Int32], [ua.VariantType.Int32]
+        ua.NodeId(ua.String("Multiply"), ns),
+        "Multiply",
+        _multiply,
+        [ua.VariantType.Int32, ua.VariantType.Int32],
+        [ua.VariantType.Int32],
     )
     await machine.add_method(ua.NodeId(ua.String("Explode"), ns), "Explode", _explode, [], [])
 
@@ -130,12 +134,13 @@ async def test_write_round_trip_and_server_enforced_rejection(unused_tcp_port: i
             assert await client.read_value("ns=2;s=Setpoint") == 9.5
             assert client.snapshot_request_metrics().write_count == 1
 
-            # asyncua enforces writes on the *User* access level, so a variable whose
-            # AccessLevel advertises CurrentWrite but whose UserAccessLevel does not is
-            # rejected over the wire with BadUserAccessDenied (not BadNotWritable).
+            # asyncua 2.2 checks AccessLevel before UserAccessLevel: a variable whose AccessLevel
+            # lacks CurrentWrite is rejected with BadNotWritable, and one whose AccessLevel allows
+            # writing but whose UserAccessLevel does not with BadUserAccessDenied. Both map to 403
+            # in the gateway, so the difference is pinned here rather than normalized.
             with pytest.raises(BadUserAccessDenied):
                 await client.write_value("ns=2;s=MixedVar", 9.5, "Double", "Good", datetime.now(timezone.utc))
-            with pytest.raises(BadUserAccessDenied):
+            with pytest.raises(BadNotWritable):
                 await client.write_value("ns=2;s=ReadOnlyVar", 5.0, "Double", "Good", datetime.now(timezone.utc))
             assert client.snapshot_request_metrics().failed_request_count == 2
 

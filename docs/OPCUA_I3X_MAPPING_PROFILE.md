@@ -510,7 +510,7 @@ Bulk updates are not atomic and historical mutations are not automatically
 retried: a timeout may occur after the historian applied an update. Clients
 should verify history before deciding whether to resubmit an ambiguous failure.
 The gateway does not add a historian or modify the upstream server. In particular,
-the standard asyncua 2.1.0 server still rejects HistoryUpdate.
+the standard asyncua 2.2.0 server still rejects HistoryUpdate.
 
 ## Practical Notes for Implementers
 

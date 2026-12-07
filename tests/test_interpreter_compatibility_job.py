@@ -1,13 +1,9 @@
 """The interpreters the pinned libraries claim to support must actually be exercised.
 
-``asyncua==2.1.0`` ships classifiers up to **3.13** and ``uvicorn==0.54.0`` up to **3.14**, while
-``pyproject.toml`` claims ``>=3.14,<3.16`` and the image ships ``python:3.15.2-alpine`` - so the
-gateway runs both libraries on interpreters neither of them declares. That gap is only checkable if
-CI runs the highest interpreter both libraries do claim, and if the claims are compared with what the
-repository runs. The job cannot install the project there (``uv sync --frozen`` refuses an
-interpreter outside ``requires-python``), so it installs the dependency list from ``pyproject.toml``
-and runs the suite without the project itself; the claim comparison is the same script an operator
-can run locally.
+``asyncua==2.2.0`` and ``uvicorn==0.55.0`` ship classifiers up to **3.15**, and the image ships
+``python:3.15.2-alpine`` - so the ceiling of both claims is inside ``requires-python`` and runs in
+the coverage matrix. The compatibility job still runs that ceiling against the dependency list, and
+the claim comparison is the same script an operator can run locally.
 """
 
 from __future__ import annotations
@@ -113,8 +109,8 @@ def test_the_claimed_interpreter_is_not_added_to_the_coverage_matrix() -> None:
     """The matrix installs the project, so it may only contain interpreters requires-python allows."""
     matrix = re.search(r"python-version: \[([^\]]+)\]", _job_block("pytest"))
     assert matrix is not None, "the pytest job must keep its interpreter matrix"
-    claimed = _claimed_ceiling()
-    assert claimed not in matrix.group(1), f"{claimed} is outside requires-python and cannot install the project"
+    for interpreter in re.findall(r'"([\d.]+)"', matrix.group(1)):
+        assert satisfies_clauses(interpreter, PYPROJECT_REQUIRES), f"{interpreter} is outside requires-python"
 
 
 def test_the_claim_script_exists() -> None:

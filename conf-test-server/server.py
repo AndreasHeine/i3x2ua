@@ -34,7 +34,7 @@ _PRUNED_ROOT_CHILD_NAMES = frozenset({"Locations", "Aliases"})
 
 
 class FixtureProcessor(UaProcessor):
-    """Add the missing asyncua 2.1 HistoryUpdate transport dispatch."""
+    """Add the missing asyncua 2.2 HistoryUpdate transport dispatch."""
 
     def __init__(self, iserver: InternalServer, transport: asyncio.Transport, limits: TransportLimits) -> None:
         super().__init__(iserver, transport, limits)

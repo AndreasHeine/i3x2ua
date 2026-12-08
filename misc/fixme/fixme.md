@@ -187,21 +187,21 @@ All tasks checked off. Key accomplishments:
 
 **Overlap with old Phase 4:** Related to old Phase 4 item "Reduce model memory use."
 
-### Stage 5 — Security / Supply-Chain Fixes
+### [x] Stage 5 — Security / Supply-Chain Fixes
 
 **Goal:** Close supply-chain and secret-handling gaps. Bound bulk-write memory. Harden jaeger. Pin builder tools. Fix deploy.sh.
 
-| # | Fix | File | Severity | Impact |
-|---|---|---|---|---|
-| 13 | Bound total decoded bytes per bulk request + memory limits | `settings.py:76-79`, `docker-compose.yml` | Medium | 500×1 MiB ≈ 512 MB/request; no memory limit; OOM Pi |
-| 14 | Digest-pin jaeger + harden it | `docker-compose.yml:103-114` | Medium | Tag-pinned, no hardening parity |
-| 15 | Pin pip/setuptools + extend Trivy to HIGH + scan both platforms | `Dockerfile:22-24`, `docker.yml:165-174` | Low/Medium | Unpinned builder; CRITICAL-only gate; arm64 unscanned |
-| 16 | Fix deploy.sh backup (chmod 600) + align production vars | `deploy.sh:271-283`, `docs/.env.production.example` | Medium | Backups copy secrets verbatim; multi-instance vars ignored |
-| 17 | Enforce cert generation + automated renewal + drop `--no-check-certificate` | `docs/cert-manager.sh`, `docker-compose.yml:185` | Medium | Manual cert management; healthcheck bypasses validation |
+| # | Fix | File | Severity | Impact | Status |
+|---|---|---|---|---|---|
+| 13 | Bound total decoded bytes per bulk request + memory limits | `settings.py:76-79`, `docker-compose.yml` | Medium | 500×1 MiB ≈ 512 MB/request; no memory limit; OOM Pi | ✅ Done |
+| 14 | Digest-pin jaeger + harden it | `docker-compose.yml:103-114` | Medium | Tag-pinned, no hardening parity | ✅ Done |
+| 15 | Pin pip/setuptools + extend Trivy to HIGH + scan both platforms | `Dockerfile:22-24`, `docker.yml:165-174` | Low/Medium | Unpinned builder; CRITICAL-only gate; arm64 unscanned | ✅ Done |
+| 16 | Fix deploy.sh backup (chmod 600) + align production vars | `deploy.sh:271-283`, `docs/.env.production.example` | Medium | Backups copy secrets verbatim; multi-instance vars ignored | ✅ Done |
+| 17 | Enforce cert generation + automated renewal + drop `--no-check-certificate` | `docs/cert-manager.sh`, `docker-compose.yml:185` | Medium | Manual cert management; healthcheck bypasses validation | ✅ Done |
 
 **Implementation:** Added a 4 MiB default aggregate decoded-ByteString budget per bulk request while retaining the per-item cap and result ordering; bounded gateway/Jaeger memory; digest-pinned and hardened Jaeger; pinned pip/setuptools; added HIGH+CRITICAL Trivy gates for amd64 and arm64; restricted backup permissions; aligned the production example with supported single-instance settings; and configured host Certbot webroot renewal with a deploy hook. The browse-tree node budget is configurable through `I3X_OPCUA_BROWSE_TREE_MAX_NODES` (default 50,000; minimum 1).
 **Validation:** Regression tests cover aggregate current and historical writes, budget edge cases, browse configuration, deployment permissions, production environment keys, both Trivy architecture gates, and Certbot/ACME behavior. `uv run pytest -q` — 1724 passed, 1 skipped; coverage — 90.18% line / 79.61% branch; Ruff and formatting, Mypy, `lint-imports` (8 contracts), and `pip-audit` pass (the local project itself is not published on PyPI and is skipped by pip-audit). Compose config validation passes for the main and example stacks; deployment and certificate scripts pass shell syntax checks; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`. Docker image build/run was not available because Docker Desktop's daemon was stopped.
-**Commit:** `fix(security): bound bulk-write memory`, `chore(compose): harden jaeger`, `fix(deps): pin builder tools`, `fix(deploy): chmod backup`, `fix(tls): automate renewal`.
+**Commit:** `183602e` (`fix(security): harden deployment and bulk writes`).
 **Rollback:** Revert if deployment fails — but security critical.
 
 **Overlap with old Phase 3:** Related to old Phase 3 item "Kubernetes manifests/Helm."

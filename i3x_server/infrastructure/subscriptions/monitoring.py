@@ -73,12 +73,12 @@ async def _handle_client_reconnect(service: SubscriptionService) -> None:
     notification handlers. Only items it could not restore are re-admitted here; a bin
     whose subscription is gone is dropped and its nodes are re-admitted.
     """
-    if service._closed:
-        # The service is shutting down; re-admitting against a disconnecting client would leak tasks.
-        return
     dead_bins: list[_ManagedBin] = []
     lost_node_ids: list[str] = []
     async with service._lock:
+        if service._closed:
+            # The service is shutting down; re-admitting against a disconnecting client would leak tasks.
+            return
         for bin_id, bin_ in list(service._bins.items()):
             if bin_.ua_subscription is None:
                 # Placeholder whose create round-trip is still in flight; its owner re-syncs it.
@@ -189,11 +189,13 @@ def _compute_native_refresh_interval_seconds(service: SubscriptionService, ua_su
 
 
 async def _start_node_monitor_runtime(service: SubscriptionService, monitor: _NodeMonitor) -> None:
-    if service._closed:
-        # Shutdown in progress: do not open OPC UA subscriptions against a disconnecting client.
-        return
+    async with service._lock:
+        if service._closed:
+            # Shutdown in progress: do not open OPC UA subscriptions against a disconnecting client.
+            return
+        native_backoff_until = service._native_backoff_until_monotonic
 
-    if service._now_monotonic() < service._native_backoff_until_monotonic:
+    if service._now_monotonic() < native_backoff_until:
         await _start_polling_node_monitor(service, monitor)
         return
 
@@ -210,7 +212,10 @@ async def _start_node_monitor_runtime(service: SubscriptionService, monitor: _No
                 monitor.node_id,
                 service._native_backoff_seconds,
             )
-            service._native_backoff_until_monotonic = service._now_monotonic() + service._native_backoff_seconds
+            await _extend_native_backoff(
+                service,
+                service._now_monotonic() + service._native_backoff_seconds,
+            )
         else:
             # A per-item rejection (unsupported node, invalid id, ...) only degrades this node.
             # Other nodes must keep monitoring natively instead of a service-wide backoff.
@@ -222,7 +227,17 @@ async def _start_node_monitor_runtime(service: SubscriptionService, monitor: _No
         acquired = False
 
     if not acquired:
+        async with service._lock:
+            if service._closed:
+                return
         await _start_polling_node_monitor(service, monitor)
+
+
+async def _extend_native_backoff(service: SubscriptionService, deadline: float) -> None:
+    """Publish the furthest service-wide native-admission cooldown under the registry lock."""
+    async with service._lock:
+        if not service._closed:
+            service._native_backoff_until_monotonic = max(service._native_backoff_until_monotonic, deadline)
 
 
 async def _acquire_native_bin_slot(
@@ -246,6 +261,8 @@ async def _acquire_native_bin_slot(
         )
 
         async with service._lock:
+            if service._closed:
+                return False
             total_monitored = sum(len(bin_.node_handles) + len(bin_.pending_nodes) for bin_ in service._bins.values())
             if total_monitored + 1 > _capped_limit(caps.max_monitored_items, service._native_max_monitored_items):
                 return False
@@ -525,6 +542,8 @@ async def _add_node_to_bin(service: SubscriptionService, monitor: _NodeMonitor, 
 
 async def _start_polling_node_monitor(service: SubscriptionService, monitor: _NodeMonitor) -> None:
     async with service._lock:
+        if service._closed:
+            return
         live = service._node_monitors.get(monitor.node_id)
         if live is None or live is not monitor:
             return

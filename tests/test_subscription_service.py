@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 import time
 import weakref
 from collections import deque
@@ -21,7 +22,7 @@ from i3x_server.infrastructure.opcua.client import (
     OpcUaClientProtocol,
     OpcUaSubscriptionCapabilities,
 )
-from i3x_server.infrastructure.subscriptions import mapping, monitoring
+from i3x_server.infrastructure.subscriptions import mapping, monitoring, updates
 from i3x_server.infrastructure.subscriptions.monitoring import (
     _add_node_to_bin,
     _capped_limit,
@@ -2677,4 +2678,167 @@ async def test_release_node_monitor_discards_queued_drop_counts() -> None:
         service._node_monitors[node_id] = monitor
     await service._release_node_monitor(node_id, created.subscription_id)
     assert node_id not in service._dropped_node_datachanges
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_remember_event_loop_serializes_loop_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = SubscriptionService(cast(OpcUaClientProtocol, FakeOpcUaClient()), interval_seconds=1)
+
+    class _LockSpy:
+        acquired = False
+
+        def __enter__(self) -> _LockSpy:
+            self.acquired = True
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    lock = _LockSpy()
+    monkeypatch.setattr(service, "_event_loop_lock", lock, raising=False)
+    service._remember_event_loop()
+
+    assert lock.acquired is True
+    assert service._event_loop is asyncio.get_running_loop()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_schedule_node_datachange_recovers_if_target_loop_closes_after_check() -> None:
+    """The target loop may close after `is_closed()` and before `call_soon_threadsafe()`."""
+
+    class _ClosingLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def call_soon_threadsafe(self, *_args: Any) -> None:
+            raise RuntimeError("event loop is closed")
+
+    scheduled: list[object] = []
+    service = SimpleNamespace(
+        _event_loop=_ClosingLoop(),
+        _event_loop_lock=threading.Lock(),
+        _remember_event_loop=lambda: None,
+        _ensure_cleanup_task=lambda: scheduled.append("cleanup"),
+        _enqueue_node_datachange=lambda *args: scheduled.append(args),
+    )
+
+    updates.schedule_node_datachange(cast(Any, service), "ns=2;s=Temperature", 42.0)
+
+    assert service._event_loop is asyncio.get_running_loop()
+    assert scheduled[0] == "cleanup"
+    enqueued = cast(tuple[Any, ...], scheduled[1])
+    assert enqueued[0:2] == ("ns=2;s=Temperature", 42.0)
+
+
+@pytest.mark.asyncio
+async def test_schedule_node_datachange_retries_a_concurrently_selected_loop() -> None:
+    scheduled: list[object] = []
+
+    class _AlternateLoop:
+        calls = 0
+
+        def is_closed(self) -> bool:
+            return False
+
+        def call_soon_threadsafe(self, *_args: Any) -> None:
+            self.calls += 1
+
+    alternate_loop = _AlternateLoop()
+    service = SimpleNamespace(
+        _event_loop=None,
+        _event_loop_lock=threading.Lock(),
+        _remember_event_loop=lambda: None,
+        _ensure_cleanup_task=lambda: scheduled.append("cleanup"),
+        _enqueue_node_datachange=lambda *args: scheduled.append(args),
+    )
+
+    class _ClosingLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def call_soon_threadsafe(self, *_args: Any) -> None:
+            service._event_loop = alternate_loop
+            raise RuntimeError("event loop closed while scheduling")
+
+    service._event_loop = _ClosingLoop()
+    updates.schedule_node_datachange(cast(Any, service), "ns=2;s=Temperature", 42.0)
+
+    assert alternate_loop.calls == 1
+    assert scheduled == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_native_backoff_updates_keep_later_deadline() -> None:
+    service = SubscriptionService(cast(OpcUaClientProtocol, FakeOpcUaClient()), interval_seconds=1)
+    await service._lock.acquire()
+    later = asyncio.create_task(monitoring._extend_native_backoff(service, 200.0))
+    earlier = asyncio.create_task(monitoring._extend_native_backoff(service, 100.0))
+    asyncio.get_running_loop().call_soon(service._lock.release)
+
+    await asyncio.gather(later, earlier)
+
+    assert service._native_backoff_until_monotonic == 200.0
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_close_releases_subscriptions_once() -> None:
+    service = SubscriptionService(cast(OpcUaClientProtocol, FakeOpcUaClient()), interval_seconds=1)
+    await service.create_subscription(client_id="c1")
+    release_entered = asyncio.Event()
+    allow_release = asyncio.Event()
+    release_count = 0
+
+    async def delayed_release(_subscription: _SubscriptionState) -> None:
+        nonlocal release_count
+        release_count += 1
+        release_entered.set()
+        await allow_release.wait()
+
+    service._release_all_nodes = delayed_release  # type: ignore[assignment]
+    first = asyncio.create_task(service.close())
+    await release_entered.wait()
+    second_started = asyncio.Event()
+    second_finished = asyncio.Event()
+
+    async def close_again() -> None:
+        second_started.set()
+        await service.close()
+        second_finished.set()
+
+    second = asyncio.create_task(close_again())
+    try:
+        await second_started.wait()
+        assert second_finished.is_set() is False
+        assert release_count == 1
+    finally:
+        allow_release.set()
+        await asyncio.gather(first, second)
+    assert second_finished.is_set() is True
+
+
+@pytest.mark.asyncio
+async def test_initiate_shutdown_from_foreign_thread_wakes_waiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = SubscriptionService(cast(OpcUaClientProtocol, FakeOpcUaClient()), interval_seconds=1)
+    created = await service.create_subscription(client_id="c1")
+    wait_entered = asyncio.Event()
+    original_wait = asyncio.wait
+
+    async def observe_wait(*args: Any, **kwargs: Any) -> Any:
+        wait_entered.set()
+        return await original_wait(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "wait", observe_wait)
+    waiting = asyncio.create_task(
+        service.wait_for_updates("c1", created.subscription_id, after_sequence=0, timeout_seconds=30)
+    )
+    await wait_entered.wait()
+
+    shutdown_thread = threading.Thread(target=service.initiate_shutdown)
+    shutdown_thread.start()
+    await asyncio.to_thread(shutdown_thread.join)
+
+    assert await asyncio.wait_for(waiting, timeout=1) is None
     await service.close()

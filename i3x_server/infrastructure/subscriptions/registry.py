@@ -31,8 +31,9 @@ def _remember_event_loop(service: SubscriptionService) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    if service._event_loop is None or service._event_loop.is_closed():
-        service._event_loop = loop
+    with service._event_loop_lock:
+        if service._event_loop is None or service._event_loop.is_closed():
+            service._event_loop = loop
 
 
 def _now_monotonic(service: SubscriptionService) -> float:
@@ -45,20 +46,21 @@ def _touch(service: SubscriptionService, state_obj: state._SubscriptionState) ->
 
 
 def _ensure_cleanup_task(service: SubscriptionService) -> None:
-    if service._closed:
-        # ``close()`` already tore the runtime down; a late call (TTL sweep, datachange callback,
-        # reconnect, sync after shutdown) must not resurrect background tasks.
-        return
-    if service._cleanup_task is None or service._cleanup_task.done():
-        service._cleanup_task = start_tracked_task(service._cleanup_loop(), "subscription cleanup loop", logger)
-    if service._node_datachange_task is None or service._node_datachange_task.done():
-        service._node_datachange_task = start_tracked_task(
-            service._node_datachange_loop(), "subscription datachange loop", logger
-        )
-    if service._shared_polling_task is None or service._shared_polling_task.done():
-        service._shared_polling_task = start_tracked_task(
-            service._shared_polling_loop(), "subscription shared polling loop", logger
-        )
+    with service._lifecycle_lock:
+        if service._closed:
+            # ``close()`` already tore the runtime down; a late call (TTL sweep, datachange callback,
+            # reconnect, sync after shutdown) must not resurrect background tasks.
+            return
+        if service._cleanup_task is None or service._cleanup_task.done():
+            service._cleanup_task = start_tracked_task(service._cleanup_loop(), "subscription cleanup loop", logger)
+        if service._node_datachange_task is None or service._node_datachange_task.done():
+            service._node_datachange_task = start_tracked_task(
+                service._node_datachange_loop(), "subscription datachange loop", logger
+            )
+        if service._shared_polling_task is None or service._shared_polling_task.done():
+            service._shared_polling_task = start_tracked_task(
+                service._shared_polling_loop(), "subscription shared polling loop", logger
+            )
 
 
 async def _cleanup_loop(service: SubscriptionService) -> None:
@@ -102,17 +104,51 @@ def _initiate_shutdown(service: SubscriptionService) -> None:
     """Signal all active SSE streams to close immediately.
 
     Call this as early as possible (e.g. from a SIGINT/SIGTERM handler)
-    so that streaming HTTP connections are released *before* Uvicorn
-    enters its "Waiting for connections to close" phase.  The full
-    ``close()`` coroutine still needs to be awaited afterwards to stop
-    OPC UA subscriptions and disconnect the client.
+    so streaming HTTP connections wake before Uvicorn's graceful-shutdown wait.
+    The full ``close()`` coroutine must still be awaited afterwards to stop OPC UA
+    subscriptions and disconnect the client. The callback may arrive from a
+    foreign thread, so signal the event on its owning loop rather than touching
+    per-subscription state here.
     """
-    service._shutdown_event.set()
-    # Also pulse every per-subscription event so that tasks blocked in
-    # wait_for_updates() wake up immediately without waiting for their
-    # next timeout cycle.
-    for subscription_state in service._subscriptions.values():
-        subscription_state.update_event.set()
+    _remember_event_loop(service)
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    for _attempt in range(2):
+        with service._event_loop_lock:
+            target_loop = service._event_loop
+            if target_loop is None or target_loop.is_closed():
+                service._event_loop = current_loop
+                target_loop = current_loop
+
+        if target_loop is None or target_loop is current_loop:
+            try:
+                service._shutdown_event.set()
+            except RuntimeError:
+                # There is no live event loop left to wake.
+                logger.debug("Could not signal shutdown after event-loop closure")
+            return
+
+        try:
+            target_loop.call_soon_threadsafe(service._shutdown_event.set)
+            return
+        except RuntimeError:
+            # The loop can close between the is_closed check and call_soon_threadsafe.
+            # Retry a concurrently selected owner before giving up.
+            with service._event_loop_lock:
+                if service._event_loop is target_loop:
+                    service._event_loop = current_loop
+    if current_loop is not None:
+        with service._event_loop_lock:
+            service._event_loop = current_loop
+        try:
+            service._shutdown_event.set()
+        except RuntimeError:
+            logger.debug("Could not signal shutdown after event-loop closure")
+    else:
+        logger.debug("Could not signal shutdown after event-loop closure")
 
 
 async def _join_quietly(task: asyncio.Task[Any]) -> None:
@@ -131,40 +167,53 @@ async def _close(service: SubscriptionService) -> None:
     # Signal all waiting SSE stream tasks to wake up and terminate *before*
     # any cleanup so that HTTP connections can be closed while Uvicorn is
     # still in its "Waiting for connections to close" phase.
-    service._shutdown_event.set()
-    service._closed = True
     async with service._lock:
-        subscriptions = list(service._subscriptions.values())
+        with service._lifecycle_lock:
+            if service._closed:
+                wait_for_existing_close = True
+                subscriptions: list[state._SubscriptionState] = []
+            else:
+                wait_for_existing_close = False
+                service._closed = True
+                service._shutdown_event.set()
+                subscriptions = list(service._subscriptions.values())
 
-    for subscription in subscriptions:
-        # Signal any waiting stream tasks (wait_for_updates) to wake up and terminate
-        subscription.update_event.set()
-        await service._release_all_nodes(subscription)
+    if wait_for_existing_close:
+        await service._close_complete_event.wait()
+        return
 
-    async with service._lock:
-        service._subscriptions.clear()
+    try:
+        for subscription in subscriptions:
+            # Signal any waiting stream tasks (wait_for_updates) to wake up and terminate
+            subscription.update_event.set()
+            await service._release_all_nodes(subscription)
 
-    cleanup_task = service._cleanup_task
-    service._cleanup_task = None
-    if cleanup_task is not None:
-        await _join_quietly(cleanup_task)
+        async with service._lock:
+            service._subscriptions.clear()
 
-    node_datachange_task = service._node_datachange_task
-    service._node_datachange_task = None
-    if node_datachange_task is not None:
-        await _join_quietly(node_datachange_task)
+        cleanup_task = service._cleanup_task
+        service._cleanup_task = None
+        if cleanup_task is not None:
+            await _join_quietly(cleanup_task)
 
-    shared_polling_task = service._shared_polling_task
-    service._shared_polling_task = None
-    if shared_polling_task is not None:
-        await _join_quietly(shared_polling_task)
+        node_datachange_task = service._node_datachange_task
+        service._node_datachange_task = None
+        if node_datachange_task is not None:
+            await _join_quietly(node_datachange_task)
 
-    remove_listener = getattr(service._opcua_client, "remove_reconnect_listener", None)
-    if callable(remove_listener):
-        try:
-            remove_listener(service._reconnect_listener)
-        except Exception:
-            logger.debug("Failed to remove reconnect listener", exc_info=True)
+        shared_polling_task = service._shared_polling_task
+        service._shared_polling_task = None
+        if shared_polling_task is not None:
+            await _join_quietly(shared_polling_task)
+
+        remove_listener = getattr(service._opcua_client, "remove_reconnect_listener", None)
+        if callable(remove_listener):
+            try:
+                remove_listener(service._reconnect_listener)
+            except Exception:
+                logger.debug("Failed to remove reconnect listener", exc_info=True)
+    finally:
+        service._close_complete_event.set()
 
 
 async def _create_subscription(
@@ -182,6 +231,8 @@ async def _create_subscription(
         last_activity_monotonic=_now_monotonic(service),
     )
     async with service._lock:
+        if service._closed:
+            raise RuntimeError("Subscription service is closed")
         active_count = len(service._subscriptions)
         if active_count >= service._max_subscriptions:
             # Rejected before insertion: a partially created subscription would leak state

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any
 
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol, OpcUaSubscriptionCapabilities
@@ -123,8 +124,15 @@ class SubscriptionService:
         # Per-bin counts of notification gaps collapsed by queue overflow (a gap entry evicted
         # from the shared queue); consumed by ``_record_notification_gap`` with its own gap.
         self._dropped_notification_gaps: dict[str, int] = {}
+        # Callback scheduling may arrive from asyncua-owned threads, so an asyncio.Lock cannot
+        # protect event-loop ownership. This lock guards only the loop reference.
+        self._event_loop_lock = threading.Lock()
+        # Synchronous callback/task creation paths also consult the close flag; they cannot await
+        # the async registry lock, so the lifecycle flag and task creation share this short lock.
+        self._lifecycle_lock = threading.Lock()
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._shutdown_event: asyncio.Event = asyncio.Event()
+        self._close_complete_event: asyncio.Event = asyncio.Event()
         # Set by ``close()``: background tasks must never be resurrected afterwards, otherwise a
         # post-close operation (TTL sweep, datachange callback, reconnect) restarts them against an
         # already disconnecting client.

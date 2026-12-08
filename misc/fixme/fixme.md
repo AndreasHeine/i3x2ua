@@ -154,20 +154,20 @@ All tasks checked off. Key accomplishments:
 **Commit:** `refactor(application): collapse duplicate mapping layer`.
 **Rollback:** Large refactor — revert if conformance fails. Keep ADR-0004 rationale.
 
-### Stage 3 — Concurrency Guards (Cross-Thread Races)
+### [x] Stage 3 — Concurrency Guards (Cross-Thread Races)
 
 **Goal:** Close the only true cross-thread races. Guard `_event_loop`, `_native_backoff_until_monotonic`, `_close`/`_initiate_shutdown` with locks.
 
 | # | Fix | File | Severity | Impact |
 |---|---|---|---|---|
-| 8 | Guard `_event_loop` with `service._lock` | `updates.py:147-218`, `registry.py:29-35` | Medium | Cross-thread race; TOCTOU on `is_closed()` |
-| 9 | Guard `_native_backoff_until_monotonic` with `service._lock` | `monitoring.py:196, 213` | Medium | Lost update across awaits |
-| 10 | Guard `_close`/`_initiate_shutdown` with `service._lock` | `registry.py:130-167` | Low/Medium | `_closed` without lock; `_subscriptions` iterated without `_lock` |
+| 8 | [x] Guard event-loop ownership with a thread lock | `service.py`, `updates.py`, `registry.py` | Medium | Cross-thread race; TOCTOU on `is_closed()` |
+| 9 | [x] Guard `_native_backoff_until_monotonic` with `service._lock` | `monitoring.py` | Medium | Concurrent admissions must retain the furthest cooldown deadline |
+| 10 | [x] Guard close state and subscription snapshots | `registry.py`, `monitoring.py` | Low/Medium | Prevent late admission and duplicate teardown; avoid unlocked subscription iteration |
 
-**Implementation:** Read+write in same critical section under `service._lock`. Close TOCTOU by re-checking after guard.
-**Validation:** Concurrency regression tests. Races closed; deterministic on embedded hardware.
+**Implementation:** A dedicated `threading.Lock` protects the loop reference because synchronous OPC UA callbacks cannot acquire an `asyncio.Lock`; scheduling retries if the loop closes or ownership changes. Backoff reads/writes and close-state transitions/snapshots use `service._lock` in short sections. A separate lifecycle `threading.Lock` serializes closed-state checks with synchronous background-task creation. No lock is held across OPC UA I/O. Shutdown signals the owning loop and no longer iterates the subscription map from the synchronous signal path. Concurrent close callers wait for teardown completion.
+**Validation:** [x] Deterministic concurrency regressions added; `uv run pytest -q` — 1704 passed, 1 skipped; coverage — 90.16% line / 79.57% branch; Ruff and formatting, Mypy, and `lint-imports` (8 contracts) pass; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`.
 **Commit:** `fix(subscriptions): guard event_loop/backoff/closed`.
-**Rollback:** Revert if deadlock — but lock ordering documented (`items.py:169-170, 256-257`).
+**Rollback:** Revert if deadlock — subscription lock ordering remains documented (`items.py:169-170, 256-257`); the event-loop thread lock is never held across an await.
 
 **Overlap with old Phase 3:** Related to old Phase 3 item "Module-boundary convention for subscription internals" and "Reduce subscription contention."
 

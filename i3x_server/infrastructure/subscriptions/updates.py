@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from i3x_server.infrastructure.subscriptions import state
@@ -150,35 +151,19 @@ def schedule_node_datachange(
     value: Any,
     signal: state._ValueSignal = state._NO_SIGNAL,
 ) -> None:
-    target_loop = service._event_loop
-    if target_loop is not None and target_loop.is_closed():
-        target_loop = None
-
     try:
         current_loop = asyncio.get_running_loop()
     except RuntimeError:
         current_loop = None
 
-    if target_loop is None and current_loop is not None:
-        service._event_loop = current_loop
-        service._ensure_cleanup_task()
-        service._enqueue_node_datachange(node_id, value, signal)
-        return
-
-    if current_loop is not None and target_loop is current_loop:
-        service._ensure_cleanup_task()
-        service._enqueue_node_datachange(node_id, value, signal)
-        return
-
-    if target_loop is None:
-        logger.warning(
-            "Dropping shared node datachange because no running event loop is available",
-            extra={"node_id": node_id},
-        )
-        return
-
-    target_loop.call_soon_threadsafe(service._ensure_cleanup_task)
-    target_loop.call_soon_threadsafe(service._enqueue_node_datachange, node_id, value, signal)
+    _schedule_on_event_loop(
+        service,
+        current_loop,
+        _enqueue_node_datachange_on_loop,
+        (node_id, value, signal),
+        "Dropping shared node datachange because no running event loop is available",
+        {"node_id": node_id},
+    )
 
 
 def schedule_notification_gap(service: SubscriptionService, bin_id: str) -> None:
@@ -187,35 +172,70 @@ def schedule_notification_gap(service: SubscriptionService, bin_id: str) -> None
     Same loop resolution as :func:`schedule_node_datachange`: the adapter callback may run
     on another thread, so the gap is queued on the loop that serves the subscriptions.
     """
-    target_loop = service._event_loop
-    if target_loop is not None and target_loop.is_closed():
-        target_loop = None
-
     try:
         current_loop = asyncio.get_running_loop()
     except RuntimeError:
         current_loop = None
 
-    if target_loop is None and current_loop is not None:
-        service._event_loop = current_loop
-        service._ensure_cleanup_task()
-        service._enqueue_notification_gap(bin_id)
-        return
+    _schedule_on_event_loop(
+        service,
+        current_loop,
+        _enqueue_notification_gap_on_loop,
+        (bin_id,),
+        "Dropping notification gap recording because no running event loop is available",
+        {"bin_id": bin_id},
+    )
 
-    if current_loop is not None and target_loop is current_loop:
-        service._ensure_cleanup_task()
-        service._enqueue_notification_gap(bin_id)
-        return
 
-    if target_loop is None:
-        logger.warning(
-            "Dropping notification gap recording because no running event loop is available",
-            extra={"bin_id": bin_id},
-        )
-        return
+def _schedule_on_event_loop(
+    service: SubscriptionService,
+    current_loop: asyncio.AbstractEventLoop | None,
+    callback: Callable[..., None],
+    args: tuple[Any, ...],
+    unavailable_message: str,
+    log_extra: dict[str, object],
+) -> None:
+    service._remember_event_loop()
+    for _attempt in range(2):
+        with service._event_loop_lock:
+            target_loop = service._event_loop
+            if target_loop is None or target_loop.is_closed():
+                service._event_loop = current_loop
+                target_loop = current_loop
 
-    target_loop.call_soon_threadsafe(service._ensure_cleanup_task)
-    target_loop.call_soon_threadsafe(service._enqueue_notification_gap, bin_id)
+        if target_loop is None:
+            logger.warning(unavailable_message, extra=log_extra)
+            return
+        if target_loop is current_loop:
+            callback(service, *args)
+            return
+
+        try:
+            target_loop.call_soon_threadsafe(callback, service, *args)
+            return
+        except RuntimeError:
+            # A loop can close after the protected ``is_closed`` check. If another
+            # callback changed ownership meanwhile, retry that owner rather than
+            # enqueueing on this caller's unrelated loop.
+            with service._event_loop_lock:
+                if service._event_loop is target_loop:
+                    service._event_loop = current_loop
+    logger.warning(unavailable_message, extra=log_extra)
+
+
+def _enqueue_node_datachange_on_loop(
+    service: SubscriptionService,
+    node_id: str,
+    value: Any,
+    signal: state._ValueSignal,
+) -> None:
+    service._ensure_cleanup_task()
+    service._enqueue_node_datachange(node_id, value, signal)
+
+
+def _enqueue_notification_gap_on_loop(service: SubscriptionService, bin_id: str) -> None:
+    service._ensure_cleanup_task()
+    service._enqueue_notification_gap(bin_id)
 
 
 async def record_notification_gap(service: SubscriptionService, bin_id: str) -> None:

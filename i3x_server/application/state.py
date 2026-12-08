@@ -21,7 +21,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from fastapi import FastAPI, Request
 from starlette.datastructures import State
 
 from i3x_server.application.ports.subscription import SubscriptionServicePort
@@ -163,16 +162,16 @@ class GatewayState:
     mcp_sse_queue_max_size: int = 64
     mcp_streams_by_client: dict[str, int] = field(default_factory=dict)
     mcp_prompts: PromptRegistry | None = None
-    mcp_model_provider: Callable[[Request], Awaitable[BuildResult]] | None = None
+    mcp_model_provider: Callable[[Any], Awaitable[BuildResult]] | None = None
 
 
-def install_gateway_state(app: FastAPI, state: GatewayState) -> GatewayState:
+def install_gateway_state(app: Any, state: GatewayState) -> GatewayState:
     """Install the typed container on ``app.state`` (called by the composition root)."""
     app.state = cast(State, state)
     return state
 
 
-def gateway_state(target: FastAPI | Request | Any) -> GatewayState:
+def gateway_state(target: Any) -> GatewayState:
     """Typed view of the ``GatewayState`` installed by :func:`install_gateway_state`.
 
     Accepts an app, a request, and request-like test doubles: requests resolve through

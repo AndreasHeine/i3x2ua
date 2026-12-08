@@ -50,3 +50,19 @@ source_modules =
     i3x_server.application.services.model_query
 forbidden_modules =
     fastapi
+
+[importlinter:contract:schemas_no_asyncua]
+name = Schemas must not import asyncua
+type = forbidden
+source_modules =
+    i3x_server.schemas
+forbidden_modules =
+    asyncua
+
+[importlinter:contract:application_services_no_fastapi]
+name = Application services must not depend on FastAPI
+type = forbidden
+source_modules =
+    i3x_server.application.services
+forbidden_modules =
+    fastapi

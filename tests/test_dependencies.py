@@ -4,7 +4,7 @@ import asyncio
 from typing import cast
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from starlette.requests import Request
 
 from i3x_server.application.dependencies import (
@@ -13,6 +13,7 @@ from i3x_server.application.dependencies import (
     get_or_build_model,
     get_subscription_service,
 )
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.ports.subscription import SubscriptionServicePort
 from i3x_server.application.services.model_cache import build_model
 from i3x_server.application.state import (
@@ -83,11 +84,11 @@ def test_dependency_getters_raise_when_unset() -> None:
     # A fresh container has every field declared, so unset collaborators are the
     # declared default (None) and surface as HTTP 500 - not a silent getattr fallback.
     request = _request_with_state(GatewayState())
-    with pytest.raises(HTTPException):
+    with pytest.raises(ApplicationServiceError):
         get_model_builder(request)
-    with pytest.raises(HTTPException):
+    with pytest.raises(ApplicationServiceError):
         get_opcua_client(request)
-    with pytest.raises(HTTPException):
+    with pytest.raises(ApplicationServiceError):
         get_subscription_service(request)
 
 

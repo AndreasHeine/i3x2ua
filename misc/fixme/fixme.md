@@ -105,32 +105,37 @@ All tasks checked off. Key accomplishments:
 
 ## New staged roadmap (from review.md, 26 fixes)
 
-### Stage 0 — Immediate Correctness Fixes (One-Line, Low-Risk)
+### [x] Stage 0 — Immediate Correctness Fixes (One-Line, Low-Risk)
 
 **Goal:** Fix correctness-level bugs (unhandled 500s, misclassified namespace URIs, sticky validator failures). Independent, one-line changes. No dependencies.
 
 | # | Fix | File | Line | Severity | Impact |
 |---|---|---|---|---|---|
-| 1 | Anchor `namespace_uri_for_node_id` regex | `domain/utils.py:66` | `re.search` → `re.match` | Medium | Mis-resolves namespace URIs |
-| 2 | Guard `int(str(raw_code))` against non-numeric payloads | `common_helpers.py:157-158` | try/except or explicit check | Medium | Unhandled 500 from error-mapping |
-| 3 | Drop `if self.request:` conditional in clientId enforcement | `subscription.py:173-180, 213-220` | Remove conditional | Medium | Empty clientId → unscoped registration |
-| 4 | Replace `isinstance(..., int)` + `or 0` with explicit `None` checks | `subscription.py:352, 377` | Explicit None check | Low | `bool` as `int`, `None`/`0` conflated |
-| 5 | Replace `assert` with explicit raises | `values.py:447-448` | `if ... is None: raise` | Low | Guard vanishes under `python -O` |
+| 1 | [x] Anchor `namespace_uri_for_node_id` regex | `domain/utils.py:66` | `re.search` → `re.match` | Medium | Mis-resolves namespace URIs |
+| 2 | [x] Guard `int(str(raw_code))` against non-numeric payloads | `common_helpers.py:157-158` | try/except or explicit check | Medium | Unhandled 500 from error-mapping |
+| 3 | [x] Drop `if self.request:` conditional in clientId enforcement | `subscription.py:173-180, 213-220` | Remove conditional | Medium | Empty clientId → unscoped registration |
+| 4 | [x] Replace `isinstance(..., int)` + `or 0` with explicit `None` checks | `subscription.py:352, 377` | Explicit None check | Low | `bool` as `int`, `None`/`0` conflated |
+| 5 | [x] Replace `assert` with explicit raises | `values.py:447-448` | `if ... is None: raise` | Low | Guard vanishes under `python -O` |
 
-**Validation:** Regression tests for each fix. Tests fail initially, pass after implementation.
+**Validation:** [x] Regression tests added and verified failing before implementation, passing afterward.
+- `uv run pytest -q`: 1735 passed, 1 skipped.
+- `uv run ruff check .`: passed.
+- `uv run mypy .`: passed.
+- `uv run lint-imports`: passed (6 contracts kept).
+- Headless i3X conformance: 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`.
 **Commit:** `fix(domain): anchor namespace_uri regex`, `fix(application): guard error mapping`, `fix(subscriptions): enforce clientId`, `fix(opcua): replace assert with raise`.
 **Rollback:** Independent one-line fixes — revert individual commits.
 
-### Stage 1 — Import-Linter Enforcement (Machine-Enforced Invariants)
+### [x] Stage 1 — Import-Linter Enforcement (Machine-Enforced Invariants)
 
 **Goal:** Convert documented architectural claims into machine-enforced invariants. Extend `.importlinter` to cover real leaks (schemas→asyncua, application→fastapi).
 
 | # | Fix | File | Severity | Impact |
 |---|---|---|---|---|
-| 6 | Extend `.importlinter` with forbidden contracts | `.importlinter` | High | Documented layering leaks; `lint-imports` passes 6/6 while leaks exist |
+| 6 | [x] Extend `.importlinter` with forbidden contracts | `.importlinter` | High | Documented layering leaks; `lint-imports` passes 6/6 while leaks exist |
 
-**Implementation:** Add two forbidden contracts: `i3x_server.schemas` → `asyncua`, `i3x_server.application.services` → `fastapi`.
-**Validation:** Run `lint-imports` after adding contracts — expect violations to surface.
+**Implementation:** Added contracts for `i3x_server.schemas` → `asyncua` and `i3x_server.application.services` → `fastapi`. Migrated application-service HTTP failures to `ApplicationServiceError`, retained FastAPI request injection in the dependency boundary, and removed direct asyncua imports from schema modules while retaining generated-structure lookup through already-loaded modules.
+**Validation:** [x] `uv run lint-imports` — 8 contracts kept; `uv run ruff check .` and `uv run ruff format --check .` pass; `uv run mypy .` passes; `uv run pytest -q` — 1736 passed, 1 skipped; coverage gates — 90.22% line / 79.70% branch; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`.
 **Commit:** `chore(import-linter): enforce schemas/application layering`.
 **Rollback:** Remove contracts if unexpected violations — but goal is to surface leaks.
 

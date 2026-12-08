@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from starlette.requests import Request
 
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.ports.subscription import SubscriptionServicePort
 from i3x_server.application.services.subscription import SubscriptionAppService
 from i3x_server.application.state import GatewayState, install_gateway_state
@@ -58,6 +59,7 @@ class _FakeSubscriptionPort:
         self.sync_result: SubscriptionSyncResult | None = None
         self.active_sequence: list[bool] = [False]
         self.wait_returns: list[list[SubscriptionUpdate] | None] = []
+        self.wait_after_sequence: list[int] = []
         self.deactivated: list[tuple[str, int]] = []
         # Set when a stream deactivation completes, so cancellation tests can await it
         # deterministically instead of polling for the shielded task to land.
@@ -156,7 +158,8 @@ class _FakeSubscriptionPort:
         after_sequence: int,
         timeout_seconds: float,
     ) -> list[SubscriptionUpdate] | None:
-        del client_id, subscription_id, after_sequence, timeout_seconds
+        del client_id, subscription_id, timeout_seconds
+        self.wait_after_sequence.append(after_sequence)
         return self.wait_returns.pop(0) if self.wait_returns else []
 
     async def deactivate_stream(self, subscription_id: str, stream_generation: int) -> None:
@@ -185,7 +188,7 @@ async def test_create_subscription_wraps_errors() -> None:
         _model(),
         cast(SubscriptionServicePort, port),
     )
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.create_subscription("client-1")
     assert exc_info.value.status_code == 502
 
@@ -212,9 +215,28 @@ async def test_register_monitored_items_preserves_client_id_validation_error() -
         cast(SubscriptionServicePort, port),
         request=_request(),
     )
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.register_monitored_items("sub-1", "", ["asset-root"])
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_register_monitored_items_empty_client_id_fails_without_request() -> None:
+    """Empty clientId must fail regardless of request presence (MCP/test contexts).
+
+    The ``if self.request`` conditional lets an empty scope proceed to an unscoped
+    registration when ``request=None``; the guard must fail unconditionally.
+    """
+    port = _FakeSubscriptionPort()
+    service = SubscriptionAppService(
+        cast(OpcUaClientProtocol, SimpleNamespace()),
+        _model(),
+        cast(SubscriptionServicePort, port),
+        request=None,
+    )
+    with pytest.raises(ApplicationServiceError) as exc:
+        await service.register_monitored_items("sub-1", "", ["asset-root"])
+    assert exc.value.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -226,7 +248,7 @@ async def test_register_monitored_items_not_found_path_is_preserved() -> None:
         _model(),
         cast(SubscriptionServicePort, port),
     )
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.register_monitored_items("sub-missing", "client-1", ["asset-root"])
     assert exc_info.value.status_code == 404
 
@@ -244,18 +266,18 @@ async def test_unregister_monitored_items_success_and_preserved_errors() -> None
     dto = await service.unregister_monitored_items("sub-1", "client-1", ["asset-root"])
     assert dto == {"subscriptionId": "sub-1", "monitoredItems": ["asset-root"], "registered": 1}
 
-    with pytest.raises(HTTPException) as exc_client:
+    with pytest.raises(ApplicationServiceError) as exc_client:
         await service.unregister_monitored_items("sub-1", "", ["asset-root"])
     assert exc_client.value.status_code == 400
 
     port.unregister_result = False
-    with pytest.raises(HTTPException) as exc_not_found:
+    with pytest.raises(ApplicationServiceError) as exc_not_found:
         await service.unregister_monitored_items("sub-missing", "client-1", ["asset-root"])
     assert exc_not_found.value.status_code == 404
 
     port.unregister_result = True
     port.unregister_error = RuntimeError("boom")
-    with pytest.raises(HTTPException) as exc_wrapped:
+    with pytest.raises(ApplicationServiceError) as exc_wrapped:
         await service.unregister_monitored_items("sub-1", "client-1", ["asset-root"])
     assert exc_wrapped.value.status_code == 502
 
@@ -297,7 +319,7 @@ async def test_get_pending_updates_preserves_missing_client_error() -> None:
         _model(),
         cast(SubscriptionServicePort, port),
     )
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_pending_updates("sub-1", "")
     assert exc_info.value.status_code == 400
 
@@ -311,7 +333,7 @@ async def test_get_pending_updates_preserves_not_found_and_stream_active_errors(
         _model(),
         cast(SubscriptionServicePort, port_none),
     )
-    with pytest.raises(HTTPException) as exc_none:
+    with pytest.raises(ApplicationServiceError) as exc_none:
         await service_none.get_pending_updates("sub-missing", "client-1")
     assert exc_none.value.status_code == 404
 
@@ -328,7 +350,7 @@ async def test_get_pending_updates_preserves_not_found_and_stream_active_errors(
         _model(),
         cast(SubscriptionServicePort, port_stream),
     )
-    with pytest.raises(HTTPException) as exc_stream:
+    with pytest.raises(ApplicationServiceError) as exc_stream:
         await service_stream.get_pending_updates("sub-1", "client-1")
     assert exc_stream.value.status_code == 400
 
@@ -349,7 +371,7 @@ async def test_delete_subscriptions_success_and_wrap_error() -> None:
     assert dto == {"deleted": 1, "requested": 2}
 
     port.delete_error = RuntimeError("fail-delete")
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.delete_subscriptions(["sub-1"])
     assert exc_info.value.status_code == 502
 
@@ -372,7 +394,7 @@ async def test_delete_subscription_items_success_and_wrap_error() -> None:
     assert items[1]["error"] == {"code": 404, "message": "missing"}
 
     port.delete_error = RuntimeError("fail-delete")
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.delete_subscription_items(["sub-1"])
     assert exc_info.value.status_code == 502
 
@@ -398,7 +420,7 @@ async def test_list_subscriptions_success_and_wrap_error() -> None:
     assert dto["subscriptions"][0]["subscriptionId"] == "sub-1"
 
     port.list_error = RuntimeError("fail-list")
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.list_subscriptions()
     assert exc_info.value.status_code == 502
 
@@ -427,7 +449,7 @@ async def test_list_subscription_items_with_missing_requested_id() -> None:
     assert items[1]["error"] == {"code": 404, "message": "Subscription not found: missing"}
 
     port.list_error = RuntimeError("fail-list")
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.list_subscription_items()
     assert exc_info.value.status_code == 502
 
@@ -471,7 +493,7 @@ async def test_begin_stream_session_does_not_relax_client_scope() -> None:
         request=_request(),
     )
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.begin_stream_session(
             subscription_id="sub-1",
             client_id="client-1",
@@ -493,12 +515,12 @@ async def test_begin_stream_session_preserves_not_found_and_validation_errors() 
         request=_request(),
     )
 
-    with pytest.raises(HTTPException) as exc_missing_client:
+    with pytest.raises(ApplicationServiceError) as exc_missing_client:
         await service.begin_stream_session("sub-1", "")
     assert exc_missing_client.value.status_code == 400
 
     port.activate_returns = [None, None]
-    with pytest.raises(HTTPException) as exc_missing_subscription:
+    with pytest.raises(ApplicationServiceError) as exc_missing_subscription:
         await service.begin_stream_session("sub-missing", "client-1")
     assert exc_missing_subscription.value.status_code == 404
 
@@ -515,7 +537,7 @@ async def test_begin_stream_session_wraps_unexpected_errors() -> None:
         request=_request(),
     )
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.begin_stream_session("sub-1", "client-1")
     assert exc_info.value.status_code == 502
 
@@ -588,6 +610,33 @@ async def test_iter_stream_events_reports_sequence_gaps_as_dropped() -> None:
     assert events[1]["dropped_to_sequence"] == 5
     assert events[4]["dropped_from_sequence"] == 7
     assert events[4]["dropped_to_sequence"] == 9
+
+
+@pytest.mark.asyncio
+async def test_iter_stream_events_none_acknowledge_sequence_starts_at_zero() -> None:
+    port = _FakeSubscriptionPort()
+    port.active_sequence = [True, False]
+    port.wait_returns = [[], None]
+    service = SubscriptionAppService(
+        cast(OpcUaClientProtocol, SimpleNamespace()),
+        _model(),
+        cast(SubscriptionServicePort, port),
+    )
+
+    events = [
+        event
+        async for event in service.iter_stream_events(
+            subscription_id="sub-1",
+            client_id="client-1",
+            stream_generation=3,
+            acknowledged_updates=[],
+            acknowledge_sequence=None,
+            timeout_seconds=0.1,
+        )
+    ]
+
+    assert events[0]["kind"] == "connected"
+    assert port.wait_after_sequence == [0]
 
 
 @pytest.mark.asyncio

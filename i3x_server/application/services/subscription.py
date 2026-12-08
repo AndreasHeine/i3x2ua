@@ -11,10 +11,9 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
-from typing import Literal, NoReturn, NotRequired, TypedDict
+from typing import Any, Literal, NoReturn, NotRequired, TypedDict
 
-from fastapi import HTTPException, Request
-
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.ports.subscription import (
     SubscriptionServicePort,
     SubscriptionSyncResultPort,
@@ -37,7 +36,6 @@ from i3x_server.application.services.subscription_mapper import (
 )
 from i3x_server.domain.errors import AdmissionLimitError
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol
-from i3x_server.errors import i3x_http_error
 from i3x_server.logging_format import log_upstream_failure
 from i3x_server.schemas.state import BuildResult
 
@@ -83,14 +81,14 @@ def _sequence_gaps(
 
 
 def _raise_or_wrap_subscription_error(message: str, exc: Exception) -> NoReturn:
-    if isinstance(exc, HTTPException):
+    if isinstance(exc, ApplicationServiceError):
         raise exc
     if isinstance(exc, AdmissionLimitError):
         # A violated gateway admission rule is not an upstream failure: the intended status and
         # code must survive instead of being wrapped into the generic 502.
-        raise i3x_http_error(exc.status_code, exc.error_code, exc.message, exc.details) from exc
+        raise ApplicationServiceError(exc.status_code, exc.error_code, exc.message, exc.details) from exc
     log_upstream_failure("SubscriptionError", message, exc)
-    raise i3x_http_error(502, "SubscriptionError", message) from exc
+    raise ApplicationServiceError(502, "SubscriptionError", message) from exc
 
 
 def _normalize_client_id(client_id: str | None) -> str | None:
@@ -113,7 +111,7 @@ class SubscriptionAppService:
         opcua_client: OpcUaClientProtocol,
         model: BuildResult,
         subscription_service: SubscriptionServicePort,
-        request: Request | None = None,
+        request: Any | None = None,
     ):
         """Initialize service with dependencies.
 
@@ -171,13 +169,12 @@ class SubscriptionAppService:
             # Validate client ID if required
             normalized_client_id = _normalize_client_id(client_id)
             if not normalized_client_id:
-                if self.request:
-                    raise i3x_http_error(
-                        400,
-                        "InvalidArgument",
-                        "'/subscriptions/items' requires a non-empty clientId",
-                        {"field": "clientId"},
-                    )
+                raise ApplicationServiceError(
+                    400,
+                    "InvalidArgument",
+                    "'/subscriptions/items' requires a non-empty clientId",
+                    {"field": "clientId"},
+                )
 
             # Omitted/null depth means monitor all descendants (unlimited traversal).
             effective_max_depth = 0 if max_depth is None else max(0, max_depth)
@@ -191,7 +188,7 @@ class SubscriptionAppService:
                 model=self.model,
             )
             if not registered:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     "Subscription not found",
@@ -211,13 +208,12 @@ class SubscriptionAppService:
         try:
             normalized_client_id = _normalize_client_id(client_id)
             if not normalized_client_id:
-                if self.request:
-                    raise i3x_http_error(
-                        400,
-                        "InvalidArgument",
-                        "'/subscriptions/unregister' requires a non-empty clientId",
-                        {"field": "clientId"},
-                    )
+                raise ApplicationServiceError(
+                    400,
+                    "InvalidArgument",
+                    "'/subscriptions/unregister' requires a non-empty clientId",
+                    {"field": "clientId"},
+                )
 
             unregistered = await self.subscription_service.unregister_items(
                 normalized_client_id,
@@ -226,7 +222,7 @@ class SubscriptionAppService:
                 model=self.model,
             )
             if not unregistered:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     "Subscription not found",
@@ -246,7 +242,7 @@ class SubscriptionAppService:
         try:
             normalized_client_id = _normalize_client_id(client_id)
             if not normalized_client_id:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     400,
                     "InvalidArgument",
                     "'/subscriptions/stream' requires a non-empty clientId",
@@ -260,7 +256,7 @@ class SubscriptionAppService:
                 subscription_id=subscription_id,
             )
             if stream_generation is None:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     "Subscription not found",
@@ -274,7 +270,7 @@ class SubscriptionAppService:
                 allow_when_stream_active=True,
             )
             if acknowledged is None:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     "Subscription not found",
@@ -309,7 +305,7 @@ class SubscriptionAppService:
         try:
             normalized_client_id = _normalize_client_id(client_id)
             if not normalized_client_id:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     400,
                     "InvalidArgument",
                     "'/subscriptions/sync' requires a non-empty clientId",
@@ -323,14 +319,14 @@ class SubscriptionAppService:
                 acknowledge_sequence=acknowledge_sequence,
             )
             if sync_result is None:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     "Subscription not found",
                     {"subscriptionId": subscription_id},
                 )
             if sync_result.stream_active:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     400,
                     "InvalidState",
                     "Subscription stream is active",

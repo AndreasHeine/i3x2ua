@@ -49,6 +49,17 @@ def test_namespace_uri_for_node_id_matches_uppercase_namespace_prefix() -> None:
     assert namespace_uri_for_node_id("NS=1;i=42", infos) == "http://example.com/Custom/"
 
 
+def test_namespace_uri_for_node_id_only_matches_prefix() -> None:
+    """An ID containing ``ns=N`` anywhere (not as a prefix) must not resolve namespace N.
+
+    The unanchored ``re.search`` resolves a namespace index found mid-string; the anchored
+    ``re.match`` only resolves a prefix ``ns=N``, mirroring the other node ID helpers.
+    """
+    infos = _infos()
+    # "ns=1" embedded mid-string must NOT resolve namespace 1; it resolves namespace 0.
+    assert namespace_uri_for_node_id("i=42 ns=1 suffix", infos) == "http://opcfoundation.org/UA/"
+
+
 def test_expanded_node_id_covers_supported_variants() -> None:
     infos = _infos()
     assert expanded_node_id("nsu=http://example.com/Custom/;i=42", infos) == "nsu=http://example.com/Custom/;i=42"

@@ -6,8 +6,8 @@ from typing import Any, cast
 
 import pytest
 from asyncua import ua
-from fastapi import HTTPException
 
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.services.object_value import ObjectValueService
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol
 from i3x_server.schemas.i3x import ModelNode
@@ -141,7 +141,7 @@ class _ShortReadClient:
 @pytest.mark.asyncio
 async def test_get_current_value_for_missing_node_raises_not_found() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _RecordingClient()), _model())
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_current_value("missing")
     assert exc_info.value.status_code == 404
 
@@ -149,7 +149,7 @@ async def test_get_current_value_for_missing_node_raises_not_found() -> None:
 @pytest.mark.asyncio
 async def test_get_current_value_wraps_unexpected_error() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _FailingClient(RuntimeError("read failed"))), _model())
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_current_value("prop-a")
     assert exc_info.value.status_code == 502
 
@@ -238,19 +238,19 @@ async def test_get_current_value_non_property_returns_good_no_data_without_a_rea
 async def test_get_current_value_reports_short_read_result_as_upstream_failure() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _ShortReadClient()), _chain_model())
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_current_value("asset-root", max_depth=3)
 
     assert exc_info.value.status_code == 502
-    detail = exc_info.value.detail
-    assert isinstance(detail, dict)
-    assert detail["error"]["message"] == "Failed to read current value for asset-root"
+    detail = exc_info.value.message
+    assert isinstance(detail, str)
+    assert detail == "Failed to read current value for asset-root"
 
 
 @pytest.mark.asyncio
 async def test_get_history_validates_time_range() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _RecordingClient()), _model())
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_history("asset-root", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z")
     assert exc_info.value.status_code == 400
 
@@ -258,7 +258,7 @@ async def test_get_history_validates_time_range() -> None:
 @pytest.mark.asyncio
 async def test_get_history_rejects_invalid_iso_timestamps() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _RecordingClient()), _model())
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_history("asset-root", "not-a-date", "2026-01-01T00:00:00Z")
     assert exc_info.value.status_code == 400
 
@@ -269,13 +269,12 @@ async def test_get_history_rejects_a_range_beyond_the_maximum_span(monkeypatch: 
     monkeypatch.setenv("I3X_HISTORY_MAX_RANGE_DAYS", "30")
     client = _RecordingClient()
     service = ObjectValueService(cast(OpcUaClientProtocol, client), _model())
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_history("prop-a", "2026-01-01T00:00:00Z", "2026-02-01T00:00:01Z")
     assert exc_info.value.status_code == 400
-    detail = exc_info.value.detail
-    assert isinstance(detail, dict)
-    assert detail["error"]["message"] == "History range exceeds the maximum of 30 days"
-    assert "30" in detail["responseDetail"]["detail"]
+    detail = exc_info.value.message
+    assert isinstance(detail, str)
+    assert detail == "History range exceeds the maximum of 30 days"
     # Rejected before the round-trip: the upstream is never asked for an oversized span.
     assert client.history_requests == []
 
@@ -371,7 +370,7 @@ async def test_get_history_reports_no_values_for_nodes_the_server_omits() -> Non
 async def test_get_history_wraps_unexpected_error() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _FailingClient(RuntimeError("history failed"))), _model())
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_history("asset-root", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z", max_depth=3)
     assert exc_info.value.status_code == 502
 
@@ -559,7 +558,7 @@ def test_parse_iso_datetime_normalizes_z_and_naive() -> None:
 
 def test_parse_iso_datetime_rejects_invalid_values() -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _RecordingClient()), _model())
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         service._parse_iso_datetime("invalid", "startTime")
     assert exc_info.value.status_code == 400
 
@@ -591,6 +590,6 @@ async def test_get_related_objects_missing_node_raises_not_found() -> None:
     service = ObjectValueService(
         cast(OpcUaClientProtocol, _RecordingClient()), _model(), request=cast(Any, SimpleNamespace())
     )
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await service.get_related_objects("missing")
     assert exc_info.value.status_code == 404

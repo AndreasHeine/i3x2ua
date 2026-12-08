@@ -155,7 +155,13 @@ def _error_detail_from_payload(payload: Mapping[str, object] | None) -> ErrorDet
     if payload is None:
         return None
     raw_code: object = payload["code"]
-    code = raw_code if isinstance(raw_code, int) else int(str(raw_code))
+    if isinstance(raw_code, int):
+        code: int | None = raw_code
+    else:
+        text_code = str(raw_code)
+        code = int(text_code) if text_code.isdigit() else None
+    if code is None:
+        return None
     return ErrorDetail(code=code, message=str(payload["message"]))
 
 

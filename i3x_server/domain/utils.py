@@ -63,7 +63,7 @@ def namespace_uri_for_node_id(node_id: str, namespace_infos: list[OpcUaNamespace
     Returns:
         Corresponding namespace URI, or empty string if not found
     """
-    match = re.search(r"ns=(\d+)", node_id, flags=re.IGNORECASE)
+    match = re.match(r"^ns=(\d+)", node_id, flags=re.IGNORECASE)
     namespace_index = int(match.group(1)) if match is not None else 0
     if 0 <= namespace_index < len(namespace_infos):
         return namespace_infos[namespace_index].uri

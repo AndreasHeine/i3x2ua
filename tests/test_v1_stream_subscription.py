@@ -6,12 +6,12 @@ from collections.abc import AsyncGenerator
 from typing import cast
 
 import pytest
-from fastapi import HTTPException
 from pydantic import ValidationError
 from starlette.responses import StreamingResponse
 
 from i3x_server.api.v1.contracts import StreamRequest
 from i3x_server.api.v1.subscription_routes import stream_subscription_v1
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.ports.subscription import SubscriptionServicePort
 from i3x_server.application.services.subscription import SubscriptionAppService
 from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, Quality
@@ -121,7 +121,7 @@ async def test_stream_subscription_raises_not_found_when_activation_fails() -> N
     service.sync_result = SubscriptionSyncResult(updates=[])
     body = StreamRequest(clientId="client-1", subscriptionId="sub-missing")
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await stream_subscription_v1(
             body,
             opcua_client=FakeOpcUaClient(namespace_infos=_STREAM_NAMESPACE_INFOS),
@@ -254,7 +254,7 @@ async def test_stream_subscription_raises_not_found_when_ack_sync_missing() -> N
     service.sync_result = None
     body = StreamRequest(clientId="client-1", subscriptionId="sub-3")
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationServiceError) as exc_info:
         await stream_subscription_v1(
             body,
             opcua_client=FakeOpcUaClient(namespace_infos=_STREAM_NAMESPACE_INFOS),

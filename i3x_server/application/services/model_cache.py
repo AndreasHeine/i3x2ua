@@ -19,10 +19,8 @@ from contextlib import AbstractAsyncContextManager
 from time import perf_counter
 from typing import Any
 
-from fastapi import Request
-
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.state import gateway_state
-from i3x_server.errors import i3x_http_error
 from i3x_server.http_caching import MODEL_PART, record_revision
 from i3x_server.model.builder import ModelBuilder
 from i3x_server.model.revision import model_revision
@@ -34,14 +32,14 @@ logger = logging.getLogger(__name__)
 _ModelBuildThrottle = Callable[[], AbstractAsyncContextManager[None]]
 
 
-def get_model_builder(request: Request) -> ModelBuilder:
+def get_model_builder(request: Any) -> ModelBuilder:
     builder = gateway_state(request).model_builder
     if builder is None:
-        raise i3x_http_error(500, "InternalError", "ModelBuilder not initialized")
+        raise ApplicationServiceError(500, "InternalError", "ModelBuilder not initialized")
     return builder
 
 
-async def get_or_build_model(request: Request) -> BuildResult:
+async def get_or_build_model(request: Any) -> BuildResult:
     model = await build_model(request)
     if isinstance(model, BuildResult):
         record_revision(request, MODEL_PART, model_revision(model))

@@ -10,14 +10,15 @@ from __future__ import annotations
 
 from fastapi import Depends, Request
 
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.ports.subscription import SubscriptionServicePort
-from i3x_server.application.services.model_cache import get_model_builder, get_or_build_model
+from i3x_server.application.services.model_cache import get_model_builder
+from i3x_server.application.services.model_cache import get_or_build_model as _get_or_build_model
 from i3x_server.application.services.model_query import ModelQueryService, NamespaceSnapshotCache
 from i3x_server.application.services.object_value import ObjectValueService
 from i3x_server.application.services.subscription import SubscriptionAppService
 from i3x_server.application.state import gateway_state
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol
-from i3x_server.errors import i3x_http_error
 from i3x_server.schemas.state import BuildResult
 
 __all__ = [
@@ -32,17 +33,22 @@ __all__ = [
 ]
 
 
+async def get_or_build_model(request: Request) -> BuildResult:
+    """FastAPI adapter for the framework-neutral model-build service."""
+    return await _get_or_build_model(request)
+
+
 def get_opcua_client(request: Request) -> OpcUaClientProtocol:
     client = gateway_state(request).opcua_client
     if client is None:
-        raise i3x_http_error(500, "InternalError", "OPC UA client not initialized")
+        raise ApplicationServiceError(500, "InternalError", "OPC UA client not initialized")
     return client
 
 
 def get_subscription_service(request: Request) -> SubscriptionServicePort:
     service = gateway_state(request).subscription_service
     if service is None:
-        raise i3x_http_error(500, "InternalError", "Subscription service not initialized")
+        raise ApplicationServiceError(500, "InternalError", "Subscription service not initialized")
     return service
 
 

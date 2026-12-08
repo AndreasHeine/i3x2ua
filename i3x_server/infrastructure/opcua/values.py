@@ -444,8 +444,8 @@ async def write_history_value(client: OpcUaClient, node_id: str, value: Any, qua
             if attribute.StatusCode is None:
                 raise UaError("Missing OPC UA history type status")
         rank_attribute, dimensions_attribute = attributes
-        assert rank_attribute.StatusCode is not None
-        assert dimensions_attribute.StatusCode is not None
+        if rank_attribute.StatusCode is None or dimensions_attribute.StatusCode is None:
+            raise UaError("Missing OPC UA history type status")
         rank_attribute.StatusCode.check()
         dimensions = None
         if dimensions_attribute.StatusCode.value != StatusCodes.BadAttributeIdInvalid:

@@ -23,7 +23,7 @@ from i3x_server.api.v1 import (
     objecttype_ua_names,
     write_validation,
 )
-from i3x_server.api.v1.common_helpers import _namespace_index_from_node_id, _not_implemented
+from i3x_server.api.v1.common_helpers import _error_detail_from_payload, _namespace_index_from_node_id, _not_implemented
 from i3x_server.api.v1.contracts import (
     GetObjectHistoryRequest,
     ObjectTypeResponse,
@@ -56,6 +56,12 @@ def _rfc3339(timestamp: str) -> AwareDatetime:
     handed over as the declared field type.
     """
     return cast(AwareDatetime, timestamp)
+
+
+@pytest.mark.parametrize("raw_code", [None, "not-a-number", object()])
+def test_error_detail_from_payload_handles_non_integer_code(raw_code: object) -> None:
+    detail = _error_detail_from_payload({"code": raw_code, "message": "Bad"})
+    assert detail is None
 
 
 def test_relationship_type_helpers_use_model_namespaces() -> None:

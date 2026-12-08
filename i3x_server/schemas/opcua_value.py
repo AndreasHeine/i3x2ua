@@ -9,8 +9,6 @@ from dataclasses import fields, is_dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from asyncua.ua.status_codes import StatusCodes
-from asyncua.ua.uaprotocol_auto import Argument
 from pydantic import BaseModel
 
 from i3x_server.domain.ports.opcua import DataValueDTO, Quality
@@ -21,14 +19,15 @@ _SEVERITY_MASK = 0xC0000000
 _SEVERITY_GOOD = 0x00000000
 _SEVERITY_UNCERTAIN = 0x40000000
 _SEVERITY_BAD = 0x80000000
+_GOOD_NO_DATA_STATUS_CODE = 0x00A50000
 
 
 def normalize_opcua_value(value: Any) -> Any:
     """Canonicalize Argument dimensions without mutating upstream values."""
-    if isinstance(value, Argument):
+    if type(value).__name__ == "Argument" and hasattr(value, "ValueRank"):
         if value.ValueRank <= 0 and value.ArrayDimensions is not None:
             # asyncua's annotation omits the null value required by OPC UA Part 3, 8.6.
-            return replace(value, ArrayDimensions=None)  # type: ignore[arg-type]
+            return replace(value, ArrayDimensions=None)
         return value
     if isinstance(value, list):
         return [normalize_opcua_value(item) for item in value]
@@ -105,7 +104,7 @@ def quality_from_status_code(status_code: Any) -> Quality | None:
             code = int(numeric)
         except (TypeError, ValueError):
             return None
-        if code == int(StatusCodes.GoodNoData):
+        if code == _GOOD_NO_DATA_STATUS_CODE:
             return Quality.GOOD_NO_DATA
         severity = code & _SEVERITY_MASK
         if severity == _SEVERITY_GOOD:

@@ -16,9 +16,6 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, cast
 
-from asyncua import ua
-from asyncua.ua.uaprotocol_auto import Argument
-
 from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaObjectTypeInfo, OpcUaObjectTypeMemberInfo
 from i3x_server.domain.utils import expanded_node_id
 from i3x_server.schemas import objecttype_annotations, objecttype_registry
@@ -39,7 +36,8 @@ _MANDATORY_RULES = {"mandatory", "mandatoryplaceholder"}
 
 
 def _ua_object_id_name(identifier: int) -> str | None:
-    object_id_names = getattr(ua, "ObjectIdNames", None)
+    namespace = objecttype_annotations._loaded_ua_namespace()
+    object_id_names = getattr(namespace, "ObjectIdNames", None) if namespace is not None else None
     if isinstance(object_id_names, Mapping):
         candidate = object_id_names.get(identifier)
         if isinstance(candidate, str) and candidate:
@@ -444,7 +442,7 @@ def _reference_or_register_structure(
 
 
 def _structure_object_schema(value: Any, registry: objecttype_registry._SchemaRegistry) -> dict[str, Any]:
-    if isinstance(value, Argument):
+    if type(value).__name__ == "Argument" and hasattr(value, "ValueRank"):
         return objecttype_annotations._structure_schema_for_type(type(value), registry)
     fields = _structure_fields(value)
     properties: dict[str, Any] = {}
@@ -649,11 +647,7 @@ def _resolve_structure_type(data_type: str) -> type[Any] | None:
     if isinstance(name_candidate, type):
         return name_candidate
 
-    registries = [
-        getattr(ua, "extension_objects_by_datatype", None),
-        getattr(ua, "extension_objects_by_typeid", None),
-        getattr(ua, "EXTENSION_OBJECT_CLASSES_BY_DATATYPE", None),
-    ]
+    registries = objecttype_annotations._loaded_extension_registries()
     for registry in registries:
         if not isinstance(registry, Mapping):
             continue

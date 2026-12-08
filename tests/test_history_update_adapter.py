@@ -177,6 +177,19 @@ async def test_adapter_rejects_incomplete_metadata(
 
 
 @pytest.mark.asyncio
+async def test_adapter_rechecks_rank_status_before_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = OpcUaClient("opc.tcp://localhost:4840")
+    node = _node()
+    rank = _attribute(-1)
+    rank.StatusCode = None
+    node.read_attributes.return_value = [rank, _attribute([])]
+    monkeypatch.setattr(client, "raw_client", SimpleNamespace(get_node=lambda _: node))
+
+    with pytest.raises(UaError, match="Missing OPC UA history type status"):
+        await client.write_history_value("ns=2;s=Temperature", 19, "Good", TIMESTAMP)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["operation", "overall", "missing", "timeout", "invalid"])
 async def test_adapter_rejects_failed_results_without_retry(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     client = OpcUaClient("opc.tcp://localhost:4840")

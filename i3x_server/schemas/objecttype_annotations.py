@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import importlib
 import logging
 import re
 import sys
@@ -24,12 +23,31 @@ from enum import Enum
 from types import ModuleType, UnionType
 from typing import Any, get_args, get_origin
 
-from asyncua import ua
-from asyncua.ua.uaprotocol_auto import Argument
-
 from i3x_server.schemas.objecttype_registry import _SchemaRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def _loaded_ua_namespace() -> ModuleType | None:
+    asyncua = sys.modules.get("asyncua")
+    if asyncua is None:
+        return None
+    namespace = getattr(asyncua, "ua", None)
+    return namespace if isinstance(namespace, ModuleType) else None
+
+
+def _loaded_extension_registries() -> list[Any]:
+    registries: list[Any] = []
+    namespace = _loaded_ua_namespace()
+    if namespace is not None:
+        for name in (
+            "extension_objects_by_datatype",
+            "extension_objects_by_typeid",
+            "EXTENSION_OBJECT_CLASSES_BY_DATATYPE",
+        ):
+            registries.append(getattr(namespace, name, None))
+    return registries
+
 
 # Inert builtin names an annotation string may reference. Anything callable (``__import__``,
 # ``open``, ...) is deliberately absent, so a malformed annotation cannot execute code.
@@ -347,7 +365,7 @@ def _evaluate_generated_annotation(annotation: Any, owner_type: type[Any], field
 
     globals_dict = dict(vars(module))
     globals_dict.setdefault("typing", typing)
-    globals_dict.setdefault("ua", ua)
+    globals_dict.setdefault("ua", _loaded_ua_namespace())
     globals_dict.setdefault("__SELF__", owner_type)
 
     if field_name and "_dep_" in annotation:
@@ -416,7 +434,7 @@ def _structure_schema_for_type(structure_type: type[Any], registry: _SchemaRegis
                     continue
                 properties[str(name)] = _schema_for_annotation(annotation, registry)
 
-    if issubclass(structure_type, Argument):
+    if structure_type.__name__ == "Argument" and "ArrayDimensions" in properties:
         properties["ArrayDimensions"]["type"] = ["array", "null"]
 
     return {
@@ -523,16 +541,13 @@ def _resolve_structure_type_by_name(type_name: str) -> type[Any] | None:
         candidates.append(candidates[0][3:])
 
     for candidate in candidates:
-        resolved = getattr(ua, candidate, None)
+        namespace = _loaded_ua_namespace()
+        resolved = getattr(namespace, candidate, None) if namespace is not None else None
         if isinstance(resolved, type):
             return resolved
 
     lowered_candidates = {candidate.lower() for candidate in candidates}
-    registries = [
-        getattr(ua, "extension_objects_by_datatype", None),
-        getattr(ua, "extension_objects_by_typeid", None),
-        getattr(ua, "EXTENSION_OBJECT_CLASSES_BY_DATATYPE", None),
-    ]
+    registries = _loaded_extension_registries()
     for registry in registries:
         if not isinstance(registry, Mapping):
             continue
@@ -563,9 +578,8 @@ def _resolve_type_from_module_path(type_name: str) -> type[Any] | None:
         return None
 
     module_name, attr_name = normalized.rsplit(".", 1)
-    try:
-        module = importlib.import_module(module_name)
-    except Exception:
+    module = sys.modules.get(module_name)
+    if not isinstance(module, ModuleType):
         return None
 
     direct = getattr(module, attr_name, None)
@@ -695,11 +709,7 @@ def _available_generated_structure_types(module_name: str) -> list[type[Any]]:
                 seen.add(candidate)
                 output.append(candidate)
 
-    registries = [
-        getattr(ua, "extension_objects_by_datatype", None),
-        getattr(ua, "extension_objects_by_typeid", None),
-        getattr(ua, "EXTENSION_OBJECT_CLASSES_BY_DATATYPE", None),
-    ]
+    registries = _loaded_extension_registries()
     for registry in registries:
         if not isinstance(registry, Mapping):
             continue

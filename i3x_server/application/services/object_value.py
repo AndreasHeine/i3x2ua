@@ -12,11 +12,9 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import HTTPException, Request
-
+from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.config.settings import history_max_range_days
 from i3x_server.domain.ports.opcua import DataValueDTO, OpcUaClientProtocol, Quality
-from i3x_server.errors import i3x_http_error
 from i3x_server.logging_format import log_upstream_failure
 from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.opcua_value import (
@@ -54,7 +52,7 @@ class ObjectValueService:
         self,
         opcua_client: OpcUaClientProtocol,
         model: BuildResult,
-        request: Request | None = None,
+        request: Any | None = None,
     ):
         """Initialize service with dependencies.
 
@@ -85,7 +83,7 @@ class ObjectValueService:
             # Find the model node
             node = self.model.nodes_by_id.get(element_id)
             if node is None:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     f"Object not found: {element_id}",
@@ -106,11 +104,11 @@ class ObjectValueService:
 
             return result
         except Exception as exc:
-            if isinstance(exc, HTTPException):
+            if isinstance(exc, ApplicationServiceError):
                 raise
             message = f"Failed to read current value for {element_id}"
             log_upstream_failure("OpcUaReadError", message, exc)
-            raise i3x_http_error(502, "OpcUaReadError", message) from exc
+            raise ApplicationServiceError(502, "OpcUaReadError", message) from exc
 
     async def get_history(
         self,
@@ -136,7 +134,7 @@ class ObjectValueService:
             end_dt = self._parse_iso_datetime(end_time, "endTime")
 
             if start_dt > end_dt:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     400,
                     "InvalidArgument",
                     "startTime must be less than or equal to endTime",
@@ -147,7 +145,7 @@ class ObjectValueService:
             if max_days > 0 and end_dt - start_dt > timedelta(days=max_days):
                 # Refused before the round-trip: an oversized span asks the upstream for every
                 # sample it has stored, which no single request should be able to demand.
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     400,
                     "InvalidArgument",
                     f"History range exceeds the maximum of {max_days} days",
@@ -157,7 +155,7 @@ class ObjectValueService:
             # Find model node
             node = self.model.nodes_by_id.get(element_id)
             if node is None:
-                raise i3x_http_error(
+                raise ApplicationServiceError(
                     404,
                     "NotFound",
                     f"Object not found: {element_id}",
@@ -178,11 +176,11 @@ class ObjectValueService:
 
             return result
         except Exception as exc:
-            if isinstance(exc, HTTPException):
+            if isinstance(exc, ApplicationServiceError):
                 raise
             message = f"Failed to read history for {element_id}"
             log_upstream_failure("OpcUaHistoryError", message, exc)
-            raise i3x_http_error(502, "OpcUaHistoryError", message) from exc
+            raise ApplicationServiceError(502, "OpcUaHistoryError", message) from exc
 
     async def get_related_objects(
         self,
@@ -202,7 +200,7 @@ class ObjectValueService:
         """
         node = self.model.nodes_by_id.get(element_id)
         if node is None:
-            raise i3x_http_error(
+            raise ApplicationServiceError(
                 404,
                 "NotFound",
                 f"Object not found: {element_id}",
@@ -396,7 +394,7 @@ class ObjectValueService:
         try:
             parsed = datetime.fromisoformat(normalized)
         except ValueError as exc:
-            raise i3x_http_error(
+            raise ApplicationServiceError(
                 400,
                 "InvalidArgument",
                 f"Invalid ISO 8601 timestamp for '{field_name}'",

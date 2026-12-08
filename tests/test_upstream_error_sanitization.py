@@ -11,7 +11,6 @@ import pytest
 from asyncua import ua
 from asyncua.ua.status_codes import StatusCodes
 from asyncua.ua.uaerrors import UaStatusCodeError
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from i3x_server.application.errors import ApplicationServiceError
@@ -283,14 +282,11 @@ async def test_object_value_service_read_failure_hides_cause_from_server_logs(
 ) -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _ReadFailingClient(RuntimeError(_SECRET))), _model())
     with caplog.at_level(logging.WARNING):
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ApplicationServiceError) as exc_info:
             await service.get_current_value("prop-a")
     assert exc_info.value.status_code == 502
-    detail = exc_info.value.detail
-    assert isinstance(detail, dict)
-    assert detail["error"]["message"] == "Failed to read current value for prop-a"
-    assert detail["responseDetail"]["detail"] == "Failed to read current value for prop-a"
-    _assert_no_upstream_text(detail)
+    assert exc_info.value.message == "Failed to read current value for prop-a"
+    _assert_no_upstream_text(exc_info.value.message)
     assert _SECRET not in caplog.text
 
 
@@ -300,14 +296,11 @@ async def test_object_value_service_history_failure_hides_cause_from_server_logs
 ) -> None:
     service = ObjectValueService(cast(OpcUaClientProtocol, _ReadFailingClient(RuntimeError(_SECRET))), _model())
     with caplog.at_level(logging.WARNING):
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ApplicationServiceError) as exc_info:
             await service.get_history("prop-a", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z")
     assert exc_info.value.status_code == 502
-    detail = exc_info.value.detail
-    assert isinstance(detail, dict)
-    assert detail["error"]["message"] == "Failed to read history for prop-a"
-    assert detail["responseDetail"]["detail"] == "Failed to read history for prop-a"
-    _assert_no_upstream_text(detail)
+    assert exc_info.value.message == "Failed to read history for prop-a"
+    _assert_no_upstream_text(exc_info.value.message)
     assert _SECRET not in caplog.text
 
 
@@ -373,14 +366,11 @@ async def test_subscription_app_service_wraps_without_upstream_text(
         cast(Any, _SubscriptionFailingService()),
     )
     with caplog.at_level(logging.WARNING):
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ApplicationServiceError) as exc_info:
             await service.list_subscriptions(client_id="client-a")
     assert exc_info.value.status_code == 502
-    detail = exc_info.value.detail
-    assert isinstance(detail, dict)
-    assert detail["error"]["message"] == "Failed to list subscriptions"
-    assert detail["responseDetail"]["detail"] == "Failed to list subscriptions"
-    _assert_no_upstream_text(detail)
+    assert exc_info.value.message == "Failed to list subscriptions"
+    _assert_no_upstream_text(exc_info.value.message)
     assert _SECRET not in caplog.text
 
 

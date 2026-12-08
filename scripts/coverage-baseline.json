@@ -1,0 +1,440 @@
+{
+  "modules": {
+    "i3x_server/api/health.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/api/mcp/jsonrpc.py": {
+      "line": 95.19,
+      "branch": 91.03
+    },
+    "i3x_server/api/mcp/prompts.py": {
+      "line": 90.91,
+      "branch": 66.67
+    },
+    "i3x_server/api/mcp/resources.py": {
+      "line": 97.01,
+      "branch": 90.48
+    },
+    "i3x_server/api/mcp/roots.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/api/mcp/router.py": {
+      "line": 90.65,
+      "branch": 78.57
+    },
+    "i3x_server/api/mcp/tools.py": {
+      "line": 81.75,
+      "branch": 65.38
+    },
+    "i3x_server/api/metrics.py": {
+      "line": 91.67,
+      "branch": 66.67
+    },
+    "i3x_server/api/openapi.py": {
+      "line": 90.0,
+      "branch": 80.0
+    },
+    "i3x_server/api/ua.py": {
+      "line": 92.04,
+      "branch": 61.11
+    },
+    "i3x_server/api/v1/common_helpers.py": {
+      "line": 94.59,
+      "branch": 85.29
+    },
+    "i3x_server/api/v1/contracts.py": {
+      "line": 97.71,
+      "branch": 95.0
+    },
+    "i3x_server/api/v1/core_routes.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/api/v1/model_routes.py": {
+      "line": 93.55,
+      "branch": 75.0
+    },
+    "i3x_server/api/v1/object_helpers.py": {
+      "line": 92.53,
+      "branch": 77.34
+    },
+    "i3x_server/api/v1/object_routes.py": {
+      "line": 95.83,
+      "branch": 75.0
+    },
+    "i3x_server/api/v1/object_value_helpers.py": {
+      "line": 78.74,
+      "branch": 71.91
+    },
+    "i3x_server/api/v1/object_value_routes.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/api/v1/objecttype_helpers.py": {
+      "line": 97.95,
+      "branch": 89.39
+    },
+    "i3x_server/api/v1/objecttype_reference_scan.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/api/v1/objecttype_routes.py": {
+      "line": 94.12,
+      "branch": 100.0
+    },
+    "i3x_server/api/v1/objecttype_runtime_flags.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/api/v1/objecttype_schema_utils.py": {
+      "line": 91.3,
+      "branch": 76.67
+    },
+    "i3x_server/api/v1/objecttype_type_resolution.py": {
+      "line": 88.61,
+      "branch": 76.22
+    },
+    "i3x_server/api/v1/objecttype_ua_names.py": {
+      "line": 94.74,
+      "branch": 83.33
+    },
+    "i3x_server/api/v1/subscription_routes.py": {
+      "line": 91.84,
+      "branch": 79.17
+    },
+    "i3x_server/api/v1/write_validation.py": {
+      "line": 97.53,
+      "branch": 90.91
+    },
+    "i3x_server/application/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/dependencies.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/errors.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/ports/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/ports/opcua.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/ports/subscription.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/services/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/application/services/model_cache.py": {
+      "line": 95.0,
+      "branch": 80.77
+    },
+    "i3x_server/application/services/model_query.py": {
+      "line": 99.02,
+      "branch": 94.44
+    },
+    "i3x_server/application/services/subscription.py": {
+      "line": 98.68,
+      "branch": 93.75
+    },
+    "i3x_server/application/services/subscription_mapper.py": {
+      "line": 98.81,
+      "branch": 87.5
+    },
+    "i3x_server/application/state.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/background_tasks.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/bootstrap/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/bootstrap/app_factory.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/bootstrap/error_handlers.py": {
+      "line": 92.75,
+      "branch": 75.0
+    },
+    "i3x_server/bootstrap/frontend.py": {
+      "line": 85.71,
+      "branch": 72.5
+    },
+    "i3x_server/bootstrap/openapi_config.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/bootstrap/request_middlewares.py": {
+      "line": 99.26,
+      "branch": 94.44
+    },
+    "i3x_server/bootstrap/runtime_setup.py": {
+      "line": 88.38,
+      "branch": 71.67
+    },
+    "i3x_server/config/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/config/settings.py": {
+      "line": 98.05,
+      "branch": 96.88
+    },
+    "i3x_server/domain/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/domain/errors.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/domain/ports/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/domain/ports/opcua.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/domain/utils.py": {
+      "line": 93.39,
+      "branch": 89.58
+    },
+    "i3x_server/errors.py": {
+      "line": 87.5,
+      "branch": 100.0
+    },
+    "i3x_server/http_caching.py": {
+      "line": 98.08,
+      "branch": 95.24
+    },
+    "i3x_server/http_metrics.py": {
+      "line": 95.0,
+      "branch": 100.0
+    },
+    "i3x_server/http_rate_limit.py": {
+      "line": 96.83,
+      "branch": 90.0
+    },
+    "i3x_server/infrastructure/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/infrastructure/opcua/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/infrastructure/opcua/batching.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/infrastructure/opcua/browse.py": {
+      "line": 94.2,
+      "branch": 83.33
+    },
+    "i3x_server/infrastructure/opcua/connection.py": {
+      "line": 92.41,
+      "branch": 82.5
+    },
+    "i3x_server/infrastructure/opcua/history.py": {
+      "line": 96.81,
+      "branch": 94.83
+    },
+    "i3x_server/infrastructure/opcua/metadata.py": {
+      "line": 87.13,
+      "branch": 79.63
+    },
+    "i3x_server/infrastructure/opcua/metadata_cache.py": {
+      "line": 100.0,
+      "branch": 96.15
+    },
+    "i3x_server/infrastructure/opcua/metrics.py": {
+      "line": 83.61,
+      "branch": 70.83
+    },
+    "i3x_server/infrastructure/opcua/node_reading.py": {
+      "line": 69.73,
+      "branch": 52.46
+    },
+    "i3x_server/infrastructure/opcua/object_types.py": {
+      "line": 73.07,
+      "branch": 69.59
+    },
+    "i3x_server/infrastructure/opcua/recovery.py": {
+      "line": 95.73,
+      "branch": 87.5
+    },
+    "i3x_server/infrastructure/opcua/values.py": {
+      "line": 76.98,
+      "branch": 65.79
+    },
+    "i3x_server/infrastructure/subscriptions/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/infrastructure/subscriptions/items.py": {
+      "line": 93.27,
+      "branch": 82.35
+    },
+    "i3x_server/infrastructure/subscriptions/mapping.py": {
+      "line": 92.65,
+      "branch": 84.38
+    },
+    "i3x_server/infrastructure/subscriptions/monitored_nodes.py": {
+      "line": 90.72,
+      "branch": 83.33
+    },
+    "i3x_server/infrastructure/subscriptions/monitoring.py": {
+      "line": 87.44,
+      "branch": 76.97
+    },
+    "i3x_server/infrastructure/subscriptions/registry.py": {
+      "line": 86.26,
+      "branch": 82.26
+    },
+    "i3x_server/infrastructure/subscriptions/service.py": {
+      "line": 97.32,
+      "branch": 50.0
+    },
+    "i3x_server/infrastructure/subscriptions/state.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/infrastructure/subscriptions/streams.py": {
+      "line": 86.21,
+      "branch": 65.22
+    },
+    "i3x_server/infrastructure/subscriptions/updates.py": {
+      "line": 90.91,
+      "branch": 88.46
+    },
+    "i3x_server/logging_format.py": {
+      "line": 96.72,
+      "branch": 85.71
+    },
+    "i3x_server/mcp/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/mcp/invocation.py": {
+      "line": 84.6,
+      "branch": 71.57
+    },
+    "i3x_server/mcp/model_access.py": {
+      "line": 97.12,
+      "branch": 93.28
+    },
+    "i3x_server/mcp/model_tools.py": {
+      "line": 87.77,
+      "branch": 73.17
+    },
+    "i3x_server/mcp/tool_definitions.py": {
+      "line": 87.07,
+      "branch": 73.33
+    },
+    "i3x_server/model/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/model/build_phases.py": {
+      "line": 98.73,
+      "branch": 88.89
+    },
+    "i3x_server/model/builder.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/model/mapper.py": {
+      "line": 93.55,
+      "branch": 87.88
+    },
+    "i3x_server/model/node_mapping.py": {
+      "line": 100.0,
+      "branch": 87.5
+    },
+    "i3x_server/model/reference_graph.py": {
+      "line": 98.19,
+      "branch": 96.94
+    },
+    "i3x_server/model/revision.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/model/semantic_overrides.py": {
+      "line": 97.33,
+      "branch": 100.0
+    },
+    "i3x_server/model/semantic_profiles.py": {
+      "line": 91.11,
+      "branch": 82.35
+    },
+    "i3x_server/prompts/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/prompts/api.py": {
+      "line": 96.61,
+      "branch": 66.67
+    },
+    "i3x_server/prompts/registry.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/prompts/renderer.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/schemas/__init__.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/schemas/i3x.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/schemas/objecttype_annotations.py": {
+      "line": 85.74,
+      "branch": 76.12
+    },
+    "i3x_server/schemas/objecttype_registry.py": {
+      "line": 92.21,
+      "branch": 83.82
+    },
+    "i3x_server/schemas/objecttype_schema.py": {
+      "line": 84.89,
+      "branch": 77.0
+    },
+    "i3x_server/schemas/opcua_value.py": {
+      "line": 89.73,
+      "branch": 87.78
+    },
+    "i3x_server/schemas/state.py": {
+      "line": 100.0,
+      "branch": 83.33
+    },
+    "i3x_server/telemetry.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "i3x_server/version.py": {
+      "line": 88.89,
+      "branch": 100.0
+    }
+  }
+}

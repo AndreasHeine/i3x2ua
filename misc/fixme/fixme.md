@@ -210,16 +210,16 @@ All tasks checked off. Key accomplishments:
 
 **Goal:** Add observability to swallowed failures. Bring run_tests.py to CI parity. Coverage gate per-file/ratcheted. Tracked tasks.
 
-| # | Fix | File | Severity | Impact |
-|---|---|---|---|---|
-| 18 | Observability to swallowed failures | `common_helpers.py:105-114`, `objecttype_helpers.py:568-571` | Medium | Silent namespace failure indistinguishable |
-| 19 | run_tests.py CI parity | `scripts/run_tests.py:24-32` | Medium | Local "all passed" can coexist with CVE |
-| 20 | Coverage gate per-file/ratcheted | `scripts/check_coverage.py:51-73` | Medium | Aggregate-only, no ratchet |
-| 21 | `start_tracked_task` for all long-lived tasks | `runtime_setup.py:278, 498, 508, 509, 378` | Low/Medium | Raw create_task bypasses failure reporter |
+| # | Fix | File | Severity | Impact | Status |
+|---|---|---|---|---|---|
+| 18 | Observability to swallowed failures | `common_helpers.py:105-114`, `objecttype_helpers.py:568-571` | Medium | Silent namespace failure indistinguishable | ✅ Done |
+| 19 | run_tests.py CI parity | `scripts/run_tests.py:24-32` | Medium | Local "all passed" can coexist with CVE | ✅ Done (non-Docker CI gates; secured conformance remains in CI) |
+| 20 | Coverage gate per-file/ratcheted | `scripts/check_coverage.py:51-73` | Medium | Aggregate-only, no ratchet | ✅ Done |
+| 21 | `start_tracked_task` for all long-lived tasks | `runtime_setup.py:278, 498, 508, 509, 378` | Low/Medium | Raw create_task bypasses failure reporter | ✅ Done |
 
-**Implementation:** `log_upstream_failure` instead of silent returns. Add pip-audit/frontend/conformance to run_tests.py. Per-module coverage rates + ratchet. `start_tracked_task` for all tasks.
-**Validation:** Regression tests. Observability added; parity achieved.
-**Commit:** `fix(observability): log swallowed failures`, `chore(run_tests): CI parity`, `chore(coverage): per-file gate`, `fix(runtime): tracked tasks`.
+**Implementation:** Added sanitized `log_upstream_failure` records while preserving the existing namespace and object-type degradation responses. Routed lifecycle loops and the background object-type refresh through `start_tracked_task`; request-scoped/concurrent model builds and batched reads remain ordinary tasks. Expanded `run_tests.py` to cover Python, frontend, audit, package metadata, and headless conformance gates; its conformance report is written to the system temp directory. The Docker-dependent secured conformance remains in CI. Added reviewed per-module line/branch floors for 109 measured modules; new or removed modules fail until the baseline is deliberately regenerated with `scripts/check_coverage.py --update-baseline`.
+**Validation:** `uv run --group dev python scripts/run_tests.py` passes. It includes Ruff/format, Mypy, `lint-imports` (8 contracts), npm lint/check/test/audit/build (7 frontend tests; no vulnerabilities), Python tests — 1737 passed, 1 skipped, pip-audit, package build/metadata, and headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`. Coverage — 90.25% line / 79.65% branch; all 109 per-module floors pass. Regression tests prove sanitized failure logs, tracked-task adoption, runner coverage/fail-fast behavior, and ratchet regression detection.
+**Commit:** `fix(observability): complete Stage 6 parity and coverage gates`.
 **Rollback:** Revert if tests fail — but observability critical for industrial gateway.
 
 **Overlap with old Phase 4:** Related to old Phase 4 item "Alerts for upstream disconnection/failures."

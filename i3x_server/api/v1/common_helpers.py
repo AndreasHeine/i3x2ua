@@ -110,7 +110,12 @@ async def _fetch_namespace_infos(opcua_client: OpcUaClientProtocol) -> list[OpcU
     """
     try:
         return await opcua_client.get_namespace_infos()
-    except Exception:
+    except Exception as exc:
+        log_upstream_failure(
+            "OpcUaNamespaceInfoError",
+            "Failed to resolve OPC UA namespace metadata",
+            exc,
+        )
         return []
 
 

@@ -28,6 +28,7 @@ from i3x_server.api.mcp.jsonrpc import shutdown_mcp_transport
 from i3x_server.api.v1.objecttype_helpers import warm_object_type_context
 from i3x_server.application.services.model_cache import build_model
 from i3x_server.application.state import GatewayState, gateway_state
+from i3x_server.background_tasks import start_tracked_task
 from i3x_server.config.settings import Settings, get_settings, settings
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol
 from i3x_server.infrastructure.opcua.client import OpcUaClient, model_refresh_budget
@@ -275,7 +276,11 @@ async def _run_model_preload(app: FastAPI) -> None:
             else:
                 # Keep background preload from holding model-only requests behind type warm-up.
                 # The task copies the refresh-budget context, so warm-up stays throttled.
-                state.object_type_warm_task = asyncio.create_task(_warm_object_type_context(app, preload))
+                state.object_type_warm_task = start_tracked_task(
+                    _warm_object_type_context(app, preload),
+                    "object type context warm-up",
+                    logger,
+                )
     except Exception:
         logger.exception("Model preload failed")
         if settings.fail_startup_on_model_preload_error and settings.model_preload_blocking:
@@ -375,7 +380,11 @@ async def _retry_opcua_connect(app: FastAPI, opcua_client: OpcUaClient) -> None:
             except Exception:
                 logger.exception("Model preload after startup retry failed; model builds lazily on demand")
         if runtime.model_refresh_interval_seconds > 0 and state.model_refresh_task is None:
-            state.model_refresh_task = asyncio.create_task(_run_periodic_model_refresh(app))
+            state.model_refresh_task = start_tracked_task(
+                _run_periodic_model_refresh(app),
+                "periodic model refresh",
+                logger,
+            )
         return
 
 
@@ -495,7 +504,11 @@ async def start_model_tasks(app: FastAPI, state: GatewayState, startup_mode: str
         return
     if startup_mode == "degraded":
         state.model_cache = _empty_model_result()
-        state.opcua_retry_task = asyncio.create_task(_retry_opcua_connect(app, opcua_client))
+        state.opcua_retry_task = start_tracked_task(
+            _retry_opcua_connect(app, opcua_client),
+            "OPC UA startup retry",
+            logger,
+        )
         return
 
     state.model_cache = None
@@ -505,8 +518,12 @@ async def start_model_tasks(app: FastAPI, state: GatewayState, startup_mode: str
             await _run_model_preload(app)
         else:
             logger.info("Model preload at startup enabled (background)")
-            state.model_preload_task = asyncio.create_task(_run_model_preload(app))
-    state.model_refresh_task = asyncio.create_task(_run_periodic_model_refresh(app))
+            state.model_preload_task = start_tracked_task(_run_model_preload(app), "model preload", logger)
+    state.model_refresh_task = start_tracked_task(
+        _run_periodic_model_refresh(app),
+        "periodic model refresh",
+        logger,
+    )
 
 
 async def shutdown_runtime(

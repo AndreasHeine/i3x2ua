@@ -48,6 +48,7 @@ from i3x_server.api.v1.objecttype_ua_names import (
 )
 from i3x_server.application.ports.opcua import OpcUaClientProtocol, OpcUaNamespaceInfo, OpcUaObjectTypeInfo
 from i3x_server.application.state import ObjectTypeContextCache, ObjectTypeContextSlot, gateway_state
+from i3x_server.background_tasks import start_tracked_task
 from i3x_server.domain.utils import canonical_namespace_uri, expanded_node_id
 from i3x_server.errors import i3x_http_error
 from i3x_server.http_caching import (
@@ -444,7 +445,11 @@ def _schedule_object_type_context_refresh(app: Any, model: BuildResult, opcua_cl
     task = state.object_type_refresh_task
     if task is not None and not task.done():
         return
-    state.object_type_refresh_task = asyncio.create_task(_refresh_object_type_context(app, model, opcua_client))
+    state.object_type_refresh_task = start_tracked_task(
+        _refresh_object_type_context(app, model, opcua_client),
+        "object type context refresh",
+        logger,
+    )
 
 
 async def _refresh_object_type_context(app: Any, model: BuildResult, opcua_client: OpcUaClientProtocol) -> None:
@@ -565,7 +570,12 @@ async def _get_object_endpoint_context(
         )
         object_type_element_ids_by_node_id = context.element_ids_by_node_id
         object_type_element_ids_by_source_type = context.source_type_to_element_id
-    except Exception:
+    except Exception as exc:
+        log_upstream_failure(
+            "OpcUaObjectTypeContextError",
+            "Failed to resolve object type context",
+            exc,
+        )
         object_type_element_ids_by_node_id = {}
         object_type_element_ids_by_source_type = {}
         mark_not_cacheable(request)

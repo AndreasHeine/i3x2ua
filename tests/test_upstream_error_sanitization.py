@@ -148,6 +148,23 @@ def test_objecttypes_failure_hides_cause_from_server_logs(client: TestClient, ca
     assert _SECRET not in caplog.text
 
 
+def test_degraded_object_endpoint_context_logs_sanitized_object_type_failure(
+    client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The endpoint keeps its graceful fallback, but the missing type context must be observable."""
+    app = fastapi_app(client)
+    _fail_on(app, "get_object_types", RuntimeError(_SECRET))
+
+    with caplog.at_level(logging.WARNING, logger="i3x_server.upstream"):
+        response = client.get("/v1/objects")
+
+    assert response.status_code == 200
+    assert "upstream failure code=OpcUaObjectTypeContextError" in caplog.text
+    assert "Failed to resolve object type context" in caplog.text
+    assert _SECRET not in caplog.text
+
+
 def test_value_read_failure_hides_cause_from_server_logs(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     app = fastapi_app(client)
     _fail_on(app, "read_data_values", RuntimeError(_SECRET))

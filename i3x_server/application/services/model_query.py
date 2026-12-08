@@ -8,7 +8,6 @@ relationship types, and objects).
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
 from i3x_server.application.errors import ApplicationServiceError
@@ -16,13 +15,10 @@ from i3x_server.config.settings import get_settings
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol, OpcUaNamespaceInfo
 from i3x_server.domain.utils import (
     I3X_NAMESPACE_URI,
-    canonical_namespace_uri,
     namespace_display_name,
-    namespace_uri_for_node_id,
     normalize_namespace_uri,
 )
 from i3x_server.logging_format import log_upstream_failure
-from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.state import BuildResult
 from i3x_server.version import get_server_version
 
@@ -140,11 +136,6 @@ def _build_server_info(
     )
 
 
-def _element_id_from_node_id(prefix: str, node_id: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", node_id).strip("-")
-    return f"{prefix}-{cleaned.lower()}" if cleaned else f"{prefix}-unknown"
-
-
 def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str, str]]:
     items = [
         {
@@ -226,46 +217,6 @@ def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str,
     return items
 
 
-def _type_namespace_uri(model: BuildResult, node: ModelNode) -> str | None:
-    """Namespace of the node's *type* (spec :284: instances themselves belong to no namespace).
-
-    ``node.type`` / ``node.source_type_id`` may be an expanded ``nsu=`` id or an indexed ``ns=N`` id;
-    indexed ids are resolved through the namespace table captured during the model build.
-    """
-    raw = node.type or node.source_type_id
-    if not raw:
-        return None
-    if raw.startswith("nsu="):
-        return raw[len("nsu=") :].split(";", 1)[0] or None
-    index_match = re.match(r"^ns=(\d+);", raw, flags=re.IGNORECASE)
-    if index_match is None:
-        return None
-    return model.namespace_uri_by_index.get(int(index_match.group(1)))
-
-
-def _to_object_instance(model: BuildResult, node: ModelNode, include_metadata: bool) -> dict[str, object]:
-    metadata: dict[str, object] | None = None
-    if include_metadata:
-        metadata = {
-            # Provenance fields are required whenever metadata is returned (spec :284, EXP-17).
-            "typeNamespaceUri": _type_namespace_uri(model, node),
-            "sourceTypeId": node.source_type_id or node.source_node_id,
-            "description": str(node.metadata.get("description")) if "description" in node.metadata else None,
-            "relationships": node.relationships,
-            "extendedAttributes": node.metadata,
-        }
-
-    return {
-        "elementId": node.id,
-        "displayName": node.name,
-        "typeElementId": node.type or node.source_type_id or node.kind,
-        "parentId": node.parent_id,
-        "isComposition": bool(node.is_composition),
-        "isExtended": bool(node.metadata),
-        "metadata": metadata,
-    }
-
-
 class ModelQueryService:
     """Orchestrates model structure queries."""
 
@@ -319,63 +270,6 @@ class ModelQueryService:
             log_upstream_failure("OpcUaNamespaceError", message, exc)
             raise ApplicationServiceError(502, "OpcUaNamespaceError", message) from exc
 
-    async def get_namespace_infos(self) -> list[OpcUaNamespaceInfo]:
-        """Retrieve raw namespace infos (internal use).
-
-        Returns:
-            List of namespace info objects
-        """
-        if self._namespace_cache is not None:
-            return await self._namespace_cache.infos(self.opcua_client) or []
-        if self._local_namespace_infos is None:
-            self._local_namespace_infos = await self.opcua_client.get_namespace_infos()
-        return self._local_namespace_infos or []
-
-    async def get_object_types(
-        self,
-        namespace_uri: str | None = None,
-    ) -> list[Any]:
-        """Retrieve object types with optional namespace filtering.
-
-        Args:
-            namespace_uri: Optional namespace URI filter
-
-        Returns:
-            List of object type responses
-
-        Raises:
-            HTTPException: If object type retrieval fails
-        """
-        try:
-            object_types = await self.opcua_client.get_object_types()
-            namespace_infos = await self.get_namespace_infos()
-        except Exception as exc:
-            message = "Failed to read OPC UA object types"
-            log_upstream_failure("OpcUaObjectTypeError", message, exc)
-            raise ApplicationServiceError(502, "OpcUaObjectTypeError", message) from exc
-
-        effective_namespace_uri: str | None = None
-        if namespace_uri is not None:
-            effective_namespace_uri = canonical_namespace_uri(namespace_uri, namespace_infos)
-
-        results: list[dict[str, object]] = []
-        for item in object_types:
-            item_namespace_uri = namespace_uri_for_node_id(item.node_id, namespace_infos)
-            if effective_namespace_uri is not None and item_namespace_uri != effective_namespace_uri:
-                continue
-            results.append(
-                {
-                    "elementId": _element_id_from_node_id("objecttype", item.node_id),
-                    "displayName": item.display_name,
-                    "namespaceUri": item_namespace_uri,
-                    "sourceTypeId": item.node_id,
-                    "version": None,
-                    "schema": {},
-                    "related": None,
-                }
-            )
-        return results
-
     async def get_relationship_types(
         self,
         namespace_uri: str | None = None,
@@ -395,23 +289,3 @@ class ModelQueryService:
         # so `https://cesmii.org/i3x/` matches the stored `https://cesmii.org/i3x`.
         normalized_filter = normalize_namespace_uri(namespace_uri)
         return [item for item in items if normalize_namespace_uri(str(item["namespaceUri"])) == normalized_filter]
-
-    async def get_objects(
-        self,
-        element_ids: list[str] | None = None,
-        include_metadata: bool = False,
-    ) -> list[Any]:
-        """Retrieve objects with optional element ID filtering.
-
-        Args:
-            element_ids: Optional list of element IDs to retrieve
-            include_metadata: Whether to include full metadata
-
-        Returns:
-            List of object responses
-        """
-        nodes = list(self.model.nodes_by_id.values())
-        if element_ids is not None:
-            wanted = set(element_ids)
-            nodes = [node for node in nodes if node.id in wanted]
-        return [_to_object_instance(self.model, node, include_metadata) for node in nodes]

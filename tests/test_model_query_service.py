@@ -13,7 +13,7 @@ from i3x_server.application.services.model_query import (
     _build_server_info,
     _to_namespace,
 )
-from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaObjectTypeInfo
+from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo
 from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.state import BuildResult
 from tests.opcua_fake import FakeOpcUaClient
@@ -127,57 +127,6 @@ async def test_get_namespaces_wraps_client_errors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_namespace_infos_uses_cache_and_empty_default() -> None:
-    client = FakeOpcUaClient(namespace_infos=[])
-    service = ModelQueryService(client, _model())
-    first = await service.get_namespace_infos()
-    second = await service.get_namespace_infos()
-    assert first == []
-    assert second == []
-    assert client.snapshot_runtime_metrics().namespace_reads == 1
-
-
-@pytest.mark.asyncio
-async def test_get_object_types_returns_items_and_honors_namespace_filter() -> None:
-    infos = [
-        OpcUaNamespaceInfo(uri="http://opcfoundation.org/UA/", display_name="UA"),
-        OpcUaNamespaceInfo(uri="http://example.com/custom", display_name="Custom"),
-    ]
-    client = FakeOpcUaClient(namespace_infos=infos)
-    client.object_types = [
-        OpcUaObjectTypeInfo(
-            node_id="ns=1;i=1001",
-            parent_node_id=None,
-            browse_name="MachineType",
-            display_name="Machine Type",
-            properties={},
-        )
-    ]
-    service = ModelQueryService(client, _model())
-
-    all_items = await service.get_object_types()
-    assert len(all_items) == 1
-    assert all_items[0]["displayName"] == "Machine Type"
-    assert all_items[0]["namespaceUri"] == "http://example.com/custom"
-    assert isinstance(all_items[0]["elementId"], str)
-
-    filtered = await service.get_object_types(namespace_uri="http://example.com/custom")
-    assert len(filtered) == 1
-    empty = await service.get_object_types(namespace_uri="http://example.com/other")
-    assert empty == []
-
-
-@pytest.mark.asyncio
-async def test_get_object_types_wraps_client_errors() -> None:
-    client = FakeOpcUaClient(namespace_infos=[], error=RuntimeError("object type read failed"))
-    service = ModelQueryService(client, _model())
-    with pytest.raises(ApplicationServiceError) as exc_info:
-        await service.get_object_types()
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.error_code == "OpcUaObjectTypeError"
-
-
-@pytest.mark.asyncio
 async def test_get_relationship_types_contains_defaults_and_model_graph_items() -> None:
     model = _model()
     model.graph_relationship_names = {"ConnectedTo"}
@@ -241,42 +190,3 @@ async def test_get_relationship_types_emits_each_reverse_record_once() -> None:
     assert by_id["Alpha"]["reverseOf"] == "Shared"
     assert by_id["Beta"]["reverseOf"] == "Shared"
     assert by_id["Shared"]["reverseOf"] == "Alpha"
-
-
-@pytest.mark.asyncio
-async def test_get_objects_returns_model_nodes_and_filtering() -> None:
-    service = ModelQueryService(FakeOpcUaClient(namespace_infos=[]), _model())
-
-    all_objects = await service.get_objects()
-    assert len(all_objects) == 1
-    assert all_objects[0]["elementId"] == "asset-root"
-    assert all_objects[0]["metadata"] is None
-
-    filtered = await service.get_objects(element_ids=["asset-root"], include_metadata=True)
-    assert len(filtered) == 1
-    metadata = filtered[0]["metadata"]
-    assert isinstance(metadata, dict)
-    # Provenance is required whenever metadata is returned (spec :284, conformance EXP-17).
-    assert metadata["sourceTypeId"] == "ns=2;s=Root"
-    assert metadata["typeNamespaceUri"] is None
-
-    assert await service.get_objects(element_ids=["missing"]) == []
-
-
-@pytest.mark.asyncio
-async def test_get_objects_metadata_resolves_type_namespace_from_index() -> None:
-    model = _model()
-    node = model.nodes_by_id["asset-root"]
-    node.type = None
-    node.source_type_id = "ns=2;s=MachineryType"
-    model.namespace_uri_by_index = {0: "http://opcfoundation.org/UA/", 2: "http://example.com/custom"}
-
-    service = ModelQueryService(FakeOpcUaClient(namespace_infos=[]), model)
-    metadata = (await service.get_objects(element_ids=["asset-root"], include_metadata=True))[0]["metadata"]
-    assert isinstance(metadata, dict)
-    assert metadata["typeNamespaceUri"] == "http://example.com/custom"
-
-    node.source_type_id = "nsu=http://opcfoundation.org/UA/;i=1001"
-    metadata = (await service.get_objects(element_ids=["asset-root"], include_metadata=True))[0]["metadata"]
-    assert isinstance(metadata, dict)
-    assert metadata["typeNamespaceUri"] == "http://opcfoundation.org/UA/"

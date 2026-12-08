@@ -49,11 +49,6 @@ class PendingUpdatesDto(TypedDict):
     droppedToSequence: int | None
 
 
-class DeleteSubscriptionsDto(TypedDict):
-    deleted: int
-    requested: int
-
-
 class SubscriptionBulkItemDto(TypedDict):
     success: bool
     elementId: str
@@ -68,15 +63,6 @@ class SubscriptionDetailDto(TypedDict):
     displayName: str | None
     monitoredObjects: list[dict[str, object]]
     mode: str
-
-
-class PublicSubscriptionBatchDto(TypedDict):
-    sequenceNumber: int
-    updates: list[PublicSubscriptionUpdateDto]
-
-
-class ListSubscriptionsDto(TypedDict):
-    subscriptions: list[SubscriptionDetailDto]
 
 
 def map_create_subscription(
@@ -149,34 +135,6 @@ def map_public_subscription_updates(
     ]
 
 
-def map_public_sync_batches(
-    sync_result: SubscriptionSyncResultPort,
-    element_id_mapper: Callable[[str], str] | None = None,
-    value_mapper: Callable[[object], object] | None = None,
-) -> list[PublicSubscriptionBatchDto]:
-    updates = map_public_subscription_updates(
-        sync_result.updates,
-        element_id_mapper=element_id_mapper,
-        value_mapper=value_mapper,
-    )
-    if not updates:
-        return []
-    return [
-        {
-            "sequenceNumber": sync_result.updates[-1].sequence_number,
-            "updates": updates,
-        }
-    ]
-
-
-def map_delete_subscriptions(
-    delete_results: Iterable[SubscriptionDeleteResultPort],
-    requested: int,
-) -> DeleteSubscriptionsDto:
-    deleted_count = sum(1 for item in delete_results if item.success)
-    return {"deleted": deleted_count, "requested": requested}
-
-
 def _subscription_bulk_success(
     element_id: str,
     subscription_id: str,
@@ -236,15 +194,6 @@ def map_subscription_detail(
         "displayName": item.display_name,
         "monitoredObjects": monitored_objects,
         "mode": item.mode,
-    }
-
-
-def map_list_subscriptions(
-    subscriptions: Iterable[SubscriptionDetailPort],
-    element_id_mapper: Callable[[str], str] | None = None,
-) -> ListSubscriptionsDto:
-    return {
-        "subscriptions": [map_subscription_detail(item, element_id_mapper=element_id_mapper) for item in subscriptions]
     }
 
 

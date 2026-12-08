@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from typing import Any, cast
 
 import pytest
@@ -16,7 +15,6 @@ from fastapi.testclient import TestClient
 from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.application.ports.opcua import OpcUaClientProtocol
 from i3x_server.application.services.model_query import ModelQueryService
-from i3x_server.application.services.object_value import ObjectValueService
 from i3x_server.application.services.subscription import SubscriptionAppService
 from i3x_server.logging_format import JsonFormatter, TextFormatter, log_upstream_failure
 from i3x_server.schemas.i3x import ModelNode
@@ -256,54 +254,6 @@ def _model() -> BuildResult:
     )
 
 
-class _ReadFailingClient:
-    """Client whose batched reads fail with sensitive text."""
-
-    def __init__(self, cause: Exception) -> None:
-        self._cause = cause
-
-    async def read_data_values(self, node_ids: list[str]) -> Any:
-        del node_ids
-        raise self._cause
-
-    async def read_history_values(
-        self,
-        node_ids: list[str],
-        start_time: datetime,
-        end_time: datetime,
-    ) -> Any:
-        del node_ids, start_time, end_time
-        raise self._cause
-
-
-@pytest.mark.asyncio
-async def test_object_value_service_read_failure_hides_cause_from_server_logs(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    service = ObjectValueService(cast(OpcUaClientProtocol, _ReadFailingClient(RuntimeError(_SECRET))), _model())
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(ApplicationServiceError) as exc_info:
-            await service.get_current_value("prop-a")
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.message == "Failed to read current value for prop-a"
-    _assert_no_upstream_text(exc_info.value.message)
-    assert _SECRET not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_object_value_service_history_failure_hides_cause_from_server_logs(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    service = ObjectValueService(cast(OpcUaClientProtocol, _ReadFailingClient(RuntimeError(_SECRET))), _model())
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(ApplicationServiceError) as exc_info:
-            await service.get_history("prop-a", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z")
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.message == "Failed to read history for prop-a"
-    _assert_no_upstream_text(exc_info.value.message)
-    assert _SECRET not in caplog.text
-
-
 class _NamespaceFailingClient:
     async def get_namespace_infos(self) -> Any:
         raise RuntimeError(_SECRET)
@@ -319,25 +269,6 @@ async def test_model_query_service_namespace_failure_hides_cause_from_server_log
             await service.get_namespaces()
     assert exc_info.value.status_code == 502
     assert exc_info.value.error_code == "OpcUaNamespaceError"
-    assert exc_info.value.details == {}
-    assert _SECRET not in caplog.text
-
-
-class _ObjectTypesFailingClient(_NamespaceFailingClient):
-    async def get_object_types(self) -> Any:
-        raise RuntimeError(_SECRET)
-
-
-@pytest.mark.asyncio
-async def test_model_query_service_object_type_failure_hides_cause_from_server_logs(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    service = ModelQueryService(cast(OpcUaClientProtocol, _ObjectTypesFailingClient()), _model())
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(ApplicationServiceError) as exc_info:
-            await service.get_object_types()
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.error_code == "OpcUaObjectTypeError"
     assert exc_info.value.details == {}
     assert _SECRET not in caplog.text
 
@@ -367,7 +298,7 @@ async def test_subscription_app_service_wraps_without_upstream_text(
     )
     with caplog.at_level(logging.WARNING):
         with pytest.raises(ApplicationServiceError) as exc_info:
-            await service.list_subscriptions(client_id="client-a")
+            await service.list_subscription_items(client_id="client-a")
     assert exc_info.value.status_code == 502
     assert exc_info.value.message == "Failed to list subscriptions"
     _assert_no_upstream_text(exc_info.value.message)

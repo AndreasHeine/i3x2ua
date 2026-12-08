@@ -356,27 +356,6 @@ async def test_get_pending_updates_preserves_not_found_and_stream_active_errors(
 
 
 @pytest.mark.asyncio
-async def test_delete_subscriptions_success_and_wrap_error() -> None:
-    port = _FakeSubscriptionPort()
-    port.delete_results = [
-        SubscriptionDeleteResult(success=True, subscription_id="sub-1"),
-        SubscriptionDeleteResult(success=False, subscription_id="sub-2", error={"code": 404, "message": "missing"}),
-    ]
-    service = SubscriptionAppService(
-        cast(OpcUaClientProtocol, SimpleNamespace()),
-        _model(),
-        cast(SubscriptionServicePort, port),
-    )
-    dto = await service.delete_subscriptions(["sub-1", "sub-2"], client_id="client-1")
-    assert dto == {"deleted": 1, "requested": 2}
-
-    port.delete_error = RuntimeError("fail-delete")
-    with pytest.raises(ApplicationServiceError) as exc_info:
-        await service.delete_subscriptions(["sub-1"])
-    assert exc_info.value.status_code == 502
-
-
-@pytest.mark.asyncio
 async def test_delete_subscription_items_success_and_wrap_error() -> None:
     port = _FakeSubscriptionPort()
     port.delete_results = [
@@ -396,32 +375,6 @@ async def test_delete_subscription_items_success_and_wrap_error() -> None:
     port.delete_error = RuntimeError("fail-delete")
     with pytest.raises(ApplicationServiceError) as exc_info:
         await service.delete_subscription_items(["sub-1"])
-    assert exc_info.value.status_code == 502
-
-
-@pytest.mark.asyncio
-async def test_list_subscriptions_success_and_wrap_error() -> None:
-    port = _FakeSubscriptionPort()
-    port.list_results = [
-        SubscriptionDetail(
-            subscription_id="sub-1",
-            client_id="client-1",
-            display_name="Demo",
-            monitored_objects=[{"elementId": "asset-root"}],
-            mode="poll",
-        )
-    ]
-    service = SubscriptionAppService(
-        cast(OpcUaClientProtocol, SimpleNamespace()),
-        _model(),
-        cast(SubscriptionServicePort, port),
-    )
-    dto = await service.list_subscriptions(client_id="client-1", subscription_ids=["sub-1"])
-    assert dto["subscriptions"][0]["subscriptionId"] == "sub-1"
-
-    port.list_error = RuntimeError("fail-list")
-    with pytest.raises(ApplicationServiceError) as exc_info:
-        await service.list_subscriptions()
     assert exc_info.value.status_code == 502
 
 

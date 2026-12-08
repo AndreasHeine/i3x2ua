@@ -21,15 +21,11 @@ from i3x_server.application.ports.subscription import (
 )
 from i3x_server.application.services.subscription_mapper import (
     CreateSubscriptionDto,
-    DeleteSubscriptionsDto,
-    ListSubscriptionsDto,
     PendingUpdatesDto,
     RegisterMonitoredItemsDto,
     SubscriptionBulkItemDto,
     map_create_subscription,
     map_delete_subscription_items,
-    map_delete_subscriptions,
-    map_list_subscriptions,
     map_pending_updates,
     map_register_monitored_items,
     map_subscription_detail_bulk_items,
@@ -396,29 +392,6 @@ class SubscriptionAppService:
             with suppress(asyncio.CancelledError):
                 await asyncio.shield(self.subscription_service.deactivate_stream(subscription_id, stream_generation))
 
-    async def delete_subscriptions(
-        self,
-        subscription_ids: list[str],
-        client_id: str | None = None,
-    ) -> DeleteSubscriptionsDto:
-        """Delete subscription sessions.
-
-        Args:
-            subscription_ids: Subscriptions to delete
-            client_id: Optional client identifier
-
-        Returns:
-            Deletion confirmation
-        """
-        try:
-            delete_results = await self.subscription_service.delete_subscriptions(
-                _normalize_client_id(client_id),
-                subscription_ids,
-            )
-            return map_delete_subscriptions(delete_results, requested=len(subscription_ids))
-        except Exception as exc:
-            _raise_or_wrap_subscription_error("Failed to delete subscriptions", exc)
-
     async def delete_subscription_items(
         self,
         subscription_ids: list[str],
@@ -433,29 +406,6 @@ class SubscriptionAppService:
             return map_delete_subscription_items(delete_results)
         except Exception as exc:
             _raise_or_wrap_subscription_error("Failed to delete subscriptions", exc)
-
-    async def list_subscriptions(
-        self,
-        client_id: str | None = None,
-        subscription_ids: list[str] | None = None,
-    ) -> ListSubscriptionsDto:
-        """List active subscriptions.
-
-        Args:
-            client_id: Optional client filter
-            subscription_ids: Optional subscription IDs filter
-
-        Returns:
-            List of subscription details
-        """
-        try:
-            subscriptions = await self.subscription_service.list_subscriptions(
-                client_id=_normalize_client_id(client_id),
-                subscription_ids=subscription_ids,
-            )
-            return map_list_subscriptions(subscriptions)
-        except Exception as exc:
-            _raise_or_wrap_subscription_error("Failed to list subscriptions", exc)
 
     async def list_subscription_items(
         self,

@@ -141,16 +141,16 @@ All tasks checked off. Key accomplishments:
 
 **Overlap with old Phase 3:** This directly overlaps with old Phase 3 item "Make application layer framework-free + import-linter." Prioritize this.
 
-### Stage 2 — Deduplication / Collapse Duplicate Mapping Layer
+### [x] Stage 2 — Deduplication / Collapse Duplicate Mapping Layer
 
-**Goal:** Collapse three parallel implementations (routes vs services vs tests) into single source of truth. Delete dead code, unify mapping.
+**Goal:** Retire unused parallel application mappings and service scaffolding while preserving the active route-owned HTTP contracts.
 
 | # | Fix | File | Severity | Impact |
 |---|---|---|---|---|
-| 7 | Collapse duplicate mapping layer | `model_query.py`, `object_value.py`, `subscription.py`, `object_helpers.py`, `object_value_helpers.py` | High | Three parallel implementations; dead code; divergent semantics |
+| 7 | [x] Collapse duplicate mapping layer | `model_query.py`, `object_value.py`, `subscription.py`, `subscription_mapper.py` | High | Unused mappings and service scaffolding duplicated active presentation behavior |
 
-**Implementation:** Delete dead code (`ModelQueryService.get_objects/get_object_types/get_namespace_infos`, `ObjectValueService` traversal/VQT, `SubscriptionAppService` non-bulk, `map_public_sync_batches`). Unify mapping (routes depend on services). Remove duplicated composition traversal (three copies, `deque.popleft()`).
-**Validation:** Conformance + unit tests pass. Single source of truth.
+**Implementation:** Deleted the unused `ModelQueryService.get_objects/get_object_types/get_namespace_infos` methods, `ObjectValueService` and its factory/tests, unused `SubscriptionAppService` non-bulk methods, their DTO mappers, and `map_public_sync_batches`. Active v1 bulk value/history behavior remains presentation-owned per ADR 0004; subscription routes use the active per-item service mappings. Removing the dead service also removes its duplicate composition traversals (including the list `pop(0)` history walk). The remaining API traversal (which reports HTTP 206 and enforces request budgets) and infrastructure subscription traversal (which rejects over-budget monitoring) are intentionally separate because their policies differ.
+**Validation:** [x] `uv run pytest -q` — 1698 passed, 1 skipped; coverage — 90.11% line / 79.54% branch; Ruff and formatting, Mypy, and `lint-imports` (8 contracts) pass; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`.
 **Commit:** `refactor(application): collapse duplicate mapping layer`.
 **Rollback:** Large refactor — revert if conformance fails. Keep ADR-0004 rationale.
 

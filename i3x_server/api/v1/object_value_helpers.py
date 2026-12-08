@@ -3,10 +3,8 @@
 ADR 0004 rule 4: HTTP-adjacent behavior that is not business-facing workflow
 orchestration lives in focused presentation-local helper modules. The value
 write path depends on ``write_validation`` (presentation), so it cannot move to
-an application service without inverting the layering contract, and the bulk
-endpoints own per-item diagnostics and HTTP 206 truncation semantics that the
-application ``ObjectValueService`` does not implement (see the decision update
-in ``docs/adr/0004-v1-api-ownership-model.md``).
+an application service without inverting the layering contract. These helpers
+own per-item diagnostics and HTTP 206 truncation semantics for the bulk endpoints.
 """
 
 from __future__ import annotations

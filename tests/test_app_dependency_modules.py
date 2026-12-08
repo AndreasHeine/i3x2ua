@@ -11,7 +11,6 @@ from starlette.requests import Request
 from i3x_server.application.dependencies import (
     get_model_query_service,
     get_namespace_snapshot,
-    get_object_value_service,
     get_subscription_app_service,
 )
 from i3x_server.application.state import GatewayState, install_gateway_state
@@ -56,10 +55,6 @@ async def test_application_dependency_factories() -> None:
     assert model_query.model is model
     assert model_query._namespace_cache is request.app.state.namespace_query_cache
 
-    value_service = await get_object_value_service(request=request, model=model, opcua_client=opcua_client)
-    assert value_service.model is model
-    assert value_service.request is request
-
     sub_service = await get_subscription_app_service(
         request=request,
         model=model,
@@ -102,7 +97,7 @@ async def test_model_query_services_share_namespace_snapshot_cache() -> None:
     assert [namespace.uri for namespace in refreshed] == ["urn:two"]
     assert fetches == 3
 
-    infos = await first.get_namespace_infos()
+    infos = await get_namespace_snapshot(request).infos(typed_client)
     assert infos is client.infos
 
 

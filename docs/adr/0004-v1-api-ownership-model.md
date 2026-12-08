@@ -96,3 +96,19 @@ has been removed rather than kept:
 
 Rule 3 and the "tests target source modules, not wrapper re-exports" rule in
 `docs/architecture.md` now hold without an exception.
+
+## Decision update (2026-12-08): retire unused value-service scaffolding
+
+The application `ObjectValueService` was not used by any route. The active v1 bulk endpoints
+continue to use presentation-local helpers because they own per-item diagnostics, request-wide
+composition budgets, HTTP 206 truncation responses, write validation, and the `GoodNoData`
+history-range contract. The unused service and its duplicate traversal/VQT implementation have
+therefore been removed rather than wired into routes with different semantics.
+
+## Decision update (2026-12-08)
+
+The unused application `ObjectValueService` scaffolding has been retired. No v1 route used it;
+the active bulk value/history endpoints remain presentation-owned because their per-item error
+classification, request-wide budgets, truncation reporting, and `GoodNoData` range semantics are
+specific to the HTTP contract. This preserves the 2026-11-08 layering rationale without retaining
+an unreferenced second implementation of those workflows.

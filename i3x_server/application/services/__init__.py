@@ -7,11 +7,9 @@ specific use case or feature.
 """
 
 from i3x_server.application.services.model_query import ModelQueryService
-from i3x_server.application.services.object_value import ObjectValueService
 from i3x_server.application.services.subscription import SubscriptionAppService
 
 __all__ = [
     "ModelQueryService",
-    "ObjectValueService",
     "SubscriptionAppService",
 ]

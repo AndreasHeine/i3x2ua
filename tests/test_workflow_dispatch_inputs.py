@@ -191,7 +191,7 @@ def test_build_version_stays_derived_from_the_event() -> None:
     assert "build_version=" in script, "the resolved version must still be exported to GITHUB_OUTPUT"
 
     build_args = [line for line in DOCKER.splitlines() if line.strip().startswith("BUILD_VERSION=")]
-    assert len(build_args) == 2, "the scan build and the pushed build must both carry the version"
+    assert len(build_args) == 3, "both architecture scan builds and the pushed build must carry the version"
     assert all(line.endswith("steps.build_version.outputs.build_version }}") for line in build_args), (
         "both builds must use the resolved version, not a payload value"
     )

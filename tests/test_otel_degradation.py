@@ -192,16 +192,16 @@ def _build_steps(workflow: str) -> list[str]:
 
 
 def test_registry_image_builds_install_the_otel_extra() -> None:
-    """The scan build and the pushed build must both install the OTel extra.
+    """Both architecture scan builds and the pushed build install the OTel extra.
 
     ``docker-compose.yml`` advertises ``I3X_OTEL_ENABLED: "true"`` and an OTLP endpoint, so the
     published image has to be able to export. The scanned image must also match the pushed one,
-    otherwise the Trivy CRITICAL gate would not cover the shipped OTel dependencies.
+    otherwise the Trivy gates would not cover the shipped OTel dependencies.
     """
     workflow = (PROJECT_ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
     steps = _build_steps(workflow)
 
-    assert len(steps) == 2, "the workflow must build the scan image and the pushed image"
+    assert len(steps) == 3, "the workflow must build both architecture scan images and the pushed image"
     for step in steps:
         assert "INSTALL_OTEL=true" in step
 

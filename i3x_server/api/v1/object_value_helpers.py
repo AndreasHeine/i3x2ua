@@ -13,6 +13,7 @@ import asyncio
 import base64
 import binascii
 import json
+import re
 from collections import deque
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
@@ -41,7 +42,12 @@ from i3x_server.api.v1.contracts import (
 from i3x_server.api.v1.object_helpers import _composition_children_for_node, _find_model_node
 from i3x_server.api.v1.write_validation import WriteValidationError, WriteValueValidator
 from i3x_server.application.ports.opcua import DataValueDTO, OpcUaClientProtocol
-from i3x_server.config.settings import base64_decode_limit_bytes, get_settings, history_max_range_days
+from i3x_server.config.settings import (
+    base64_decode_limit_bytes,
+    base64_total_decode_limit_bytes,
+    get_settings,
+    history_max_range_days,
+)
 from i3x_server.domain.ports.opcua import (
     WRITE_METADATA_UNCERTAIN_MESSAGE,
     WRITE_METADATA_UNSUPPORTED_MESSAGE,
@@ -58,6 +64,9 @@ from i3x_server.schemas.opcua_value import (
     status_code_of,
 )
 from i3x_server.schemas.state import BuildResult
+
+_BASE64_ALPHABET = re.compile(r"[A-Za-z0-9+/]*={0,2}\Z")
+TOTAL_BASE64_LIMIT_MESSAGE = "Total decoded ByteString data exceeds the per-request limit"
 
 
 def _is_valid_write_type(value: Any, variant_type: str | None) -> bool:
@@ -81,20 +90,51 @@ def _is_valid_write_type(value: Any, variant_type: str | None) -> bool:
     return True
 
 
+def _base64_decoded_size(value: str, limit: int) -> int:
+    """Validate one standard base64 value and return its decoded size without allocating it."""
+    if len(value) > ((limit + 2) // 3) * 4 + 4:
+        raise ValueError(f"ByteString exceeds the {limit} byte decode limit")
+    if len(value) % 4 or _BASE64_ALPHABET.fullmatch(value) is None:
+        raise ValueError("Invalid base64 ByteString")
+    padding = len(value) - len(value.rstrip("="))
+    decoded_size = (len(value) // 4) * 3 - padding
+    if decoded_size > limit:
+        raise ValueError(f"ByteString exceeds the {limit} byte decode limit")
+    return decoded_size
+
+
+def _bytestring_payload_decoded_size(value: Any) -> int:
+    """Preflight scalar/array ByteString payloads without decoding or allocating their bytes."""
+    limit = base64_decode_limit_bytes()
+    pending = [value]
+    decoded_size = 0
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str):
+            decoded_size += _base64_decoded_size(item, limit)
+    return decoded_size
+
+
+def _is_opcua_bytestring_type(data_type: str | None) -> bool:
+    """Recognize the standard OPC UA ByteString DataType NodeId used in the model."""
+    return data_type in {"i=15", "ns=0;i=15"}
+
+
 def _decode_bytestring_write_value(value: Any, variant_type: str | None) -> Any:
     if variant_type is None or variant_type.strip().lower() != "bytestring" or not isinstance(value, str):
         return value
     limit = base64_decode_limit_bytes()
     # Bound the encoded form first: decoding an attacker-sized payload would allocate the
     # payload itself before any limit could be checked.
-    if len(value) > ((limit + 2) // 3) * 4 + 4:
-        raise ValueError(f"ByteString exceeds the {limit} byte decode limit")
+    expected_size = _base64_decoded_size(value, limit)
     try:
         decoded = base64.b64decode(value, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise ValueError("Invalid base64 ByteString") from exc
-    if len(decoded) > limit:
-        raise ValueError(f"ByteString exceeds the {limit} byte decode limit")
+    if len(decoded) != expected_size:
+        raise ValueError("Invalid base64 ByteString")
     return decoded
 
 
@@ -274,6 +314,8 @@ async def _write_object_values_bulk(
     # by ``I3X_WRITE_CONCURRENCY``.
     semaphore = asyncio.Semaphore(max(1, get_settings().write_concurrency))
     groups: dict[str, list[tuple[int, str, Any, str, datetime]]] = {}
+    total_decoded_bytes = 0
+    total_decode_limit = base64_total_decode_limit_bytes()
     for index, element_id, node, write_value, quality, timestamp in pending:
         target_node_id = node.source_node_id
         access = access_by_id[target_node_id]
@@ -301,11 +343,30 @@ async def _write_object_values_bulk(
             outcomes[index] = (element_id, False, status_code, error_class)
             continue
 
+        decoded_size = 0
+        if (
+            isinstance(variant_type, str)
+            and variant_type.strip().lower() == "bytestring"
+            and isinstance(write_value, str)
+        ):
+            try:
+                # Size/validate before decoding, so a request that crosses the aggregate budget never
+                # allocates the over-budget ByteString.
+                decoded_size = _base64_decoded_size(write_value, base64_decode_limit_bytes())
+            except ValueError:
+                outcomes[index] = (element_id, False, 400, "bad_type_or_range")
+                continue
+            if total_decoded_bytes + decoded_size > total_decode_limit:
+                outcomes[index] = (element_id, False, 413, TOTAL_BASE64_LIMIT_MESSAGE)
+                continue
+
         try:
             write_value = _decode_bytestring_write_value(write_value, variant_type)
         except ValueError:
             outcomes[index] = (element_id, False, 400, "bad_type_or_range")
             continue
+        if decoded_size:
+            total_decoded_bytes += decoded_size
         if write_value is not None and not _is_valid_write_type(write_value, variant_type):
             outcomes[index] = (element_id, False, 400, "bad_type_or_range")
             continue

@@ -45,11 +45,14 @@ from i3x_server.api.v1.object_helpers import (
     _find_model_node,
 )
 from i3x_server.api.v1.object_value_helpers import (
+    TOTAL_BASE64_LIMIT_MESSAGE,
     _build_historical_value_result,
+    _bytestring_payload_decoded_size,
     _classify_write_error,
     _collect_history_lookup_and_node_ids,
     _collect_value_component_nodes,
     _composition_traversal_limits,
+    _is_opcua_bytestring_type,
     _parse_history_time_range,
     _vqt_from_data_value,
     _write_object_values_bulk,
@@ -58,7 +61,7 @@ from i3x_server.api.v1.objecttype_helpers import _get_object_endpoint_context
 from i3x_server.api.v1.write_validation import WriteValidationError, WriteValueValidator
 from i3x_server.application.dependencies import get_opcua_client, get_or_build_model
 from i3x_server.application.ports.opcua import DataValueDTO, OpcUaClientProtocol
-from i3x_server.config.settings import writes_enabled
+from i3x_server.config.settings import base64_total_decode_limit_bytes, writes_enabled
 from i3x_server.logging_format import log_upstream_failure
 from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.state import BuildResult
@@ -464,6 +467,8 @@ async def update_historical_values_v1(
     # ``x-principal`` is only honored when explicitly trusted (I3X_TRUST_PRINCIPAL_HEADER);
     # otherwise a caller could forge the audit identity of a historical write.
     principal = _audit_principal(request)
+    total_decoded_bytes = 0
+    total_decode_limit = base64_total_decode_limit_bytes()
     for update in body.updates:
         node = _find_model_node(model, update.elementId)
         status_code, message = 200, "ok"
@@ -482,13 +487,20 @@ async def update_historical_values_v1(
                     if not writable or not user_writable:
                         status_code, message = 403, "Target does not permit historical writes"
                     else:
-                        history_update_attempted = True
-                        await opcua_client.write_history_value(
-                            node.source_node_id,
-                            update.value.value,
-                            update.value.quality,
-                            update.value.timestamp,
-                        )
+                        decoded_size = 0
+                        if _is_opcua_bytestring_type(node.type):
+                            decoded_size = _bytestring_payload_decoded_size(update.value.value)
+                        if total_decoded_bytes + decoded_size > total_decode_limit:
+                            status_code, message = 413, TOTAL_BASE64_LIMIT_MESSAGE
+                        else:
+                            total_decoded_bytes += decoded_size
+                            history_update_attempted = True
+                            await opcua_client.write_history_value(
+                                node.source_node_id,
+                                update.value.value,
+                                update.value.quality,
+                                update.value.timestamp,
+                            )
             except WriteValidationError as exc:
                 status_code, message = exc.status_code, str(exc)
             except ValueError as exc:

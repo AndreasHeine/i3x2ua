@@ -15,17 +15,10 @@
 
 ## Quick Start (5 minutes)
 
-### 1. Prepare Certificates
+### 1. Prepare a Bootstrap Certificate
 ```bash
-# Option A: Generate self-signed (development)
-mkdir -p certs
-openssl req -x509 -newkey rsa:4096 -keyout certs/privkey.pem \
-  -out certs/fullchain.pem -days 365 -nodes -subj "/CN=your-domain.com"
-
-# Option B: Use Let's Encrypt
-certbot certonly --standalone -d your-domain.com
-cp /etc/letsencrypt/live/your-domain.com/fullchain.pem certs/
-cp /etc/letsencrypt/live/your-domain.com/privkey.pem certs/
+# Development-only bootstrap certificate. Never leave it as the production certificate.
+uv run python scripts/generate_https_dev_cert.py
 ```
 
 ### 2. Configure Environment
@@ -51,15 +44,28 @@ docker-compose ps
 curl https://your-domain.com/v1/info
 ```
 
+For production, set `NGINX_SERVER_NAME` and `NGINX_HOST_HTTP_PORT=80` in `.env`, then obtain a
+CA-issued certificate with Certbot's webroot mode, install it, and enable unattended renewal:
+
+```bash
+sudo certbot certonly --webroot -w "$(pwd)/certbot/www" -d your-domain.com --email admin@your-domain.com --agree-tos
+sudo bash docs/cert-manager.sh from-letsencrypt --domain your-domain.com --cert-dir ./certs/https-sample
+docker compose restart nginx
+sudo install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+sudo ln -sfn "$(realpath docs/certbot-deploy-hook.sh)" /etc/letsencrypt/renewal-hooks/deploy/i3x2ua
+sudo systemctl enable --now certbot.timer
+```
+
 ---
 
 ## Common Tasks
 
 ### Check Certificate Status
 ```bash
-bash docs/cert-manager.sh check --cert-dir ./certs
+bash docs/cert-manager.sh check --cert-dir ./certs/https-sample
 bash docs/cert-manager.sh info
 bash docs/cert-manager.sh renewal
+bash docs/cert-manager.sh renew
 ```
 
 ### Enable BasicAuth

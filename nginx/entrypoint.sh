@@ -103,6 +103,30 @@ proxy_block=$(cat <<EOF
 EOF
 )
 
+# Internal container health probes use the HTTP listener so they never need to disable TLS
+# verification for the development certificate. The exact-match location still traverses nginx
+# and verifies the gateway upstream is reachable.
+health_proxy_block=$(cat <<EOF
+      proxy_http_version 1.1;
+      proxy_set_header Host \$host;
+      proxy_set_header Connection "";
+      proxy_connect_timeout 5s;
+      proxy_read_timeout 60s;
+      proxy_pass http://i3x2ua_backend/health;
+EOF
+)
+
+# HTTP-01 ACME challenges must remain reachable on the HTTP listener while all other
+# requests redirect to HTTPS.
+acme_challenge_block=$(cat <<EOF
+  location ^~ /.well-known/acme-challenge/ {
+    root /var/www/certbot;
+    default_type text/plain;
+    try_files \$uri =404;
+  }
+EOF
+)
+
 sse_proxy_block=$(cat <<EOF
       proxy_http_version 1.1;
       proxy_set_header Host \$host;
@@ -231,7 +255,16 @@ server {
   server_name $server_name;
 $(printf '%s\n' "$security_headers_block")
 $(printf '%s\n' "$limit_block")
-  return 301 $https_redirect_target;
+
+$(printf '%s\n' "$acme_challenge_block")
+
+  location = /_health {
+$(printf '%s\n' "$health_proxy_block")
+  }
+
+  location / {
+    return 301 $https_redirect_target;
+  }
 }
 
 server {
@@ -276,6 +309,12 @@ server {
   server_name $server_name;
 $(printf '%s\n' "$security_headers_block")
 $(printf '%s\n' "$limit_block")
+
+$(printf '%s\n' "$acme_challenge_block")
+
+  location = /_health {
+$(printf '%s\n' "$health_proxy_block")
+  }
 
   location = /v1/info {
 $(printf '%s\n' "$proxy_block")

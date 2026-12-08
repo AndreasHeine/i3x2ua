@@ -180,7 +180,7 @@ All tasks checked off. Key accomplishments:
 | 11 | Replace `updates_after` deque walk with single-pass `reversed()` | `updates.py:263-278` | High/Medium | Near-quadratic per SSE poll |
 | 12 | Bound total `browse_tree` stack/visited/output | `browse.py:83-130` | Medium | Unbounded growth on large servers |
 
-**Implementation:** `updates_after` walks the deque with `reversed()` and stops at the acknowledged cursor, avoiding repeated deque indexing. `browse_tree` uses a FIFO deque and a unique discovered-node set capped at 50,000 nodes; it deduplicates cycles, bounds queued and returned nodes, and raises instead of silently publishing a partial model when the limit is exceeded.
+**Implementation:** `updates_after` walks the deque with `reversed()` and stops at the acknowledged cursor, avoiding repeated deque indexing. `browse_tree` uses a FIFO deque and a unique discovered-node set capped at 50,000 nodes by default (`I3X_OPCUA_BROWSE_TREE_MAX_NODES`); it deduplicates cycles, bounds queued and returned nodes, and raises instead of silently publishing a partial model when the limit is exceeded.
 **Validation:** [x] Regression tests prove deque reads do not index, browse traversal accepts the exact budget, deduplicates a cycle, and rejects an additional unique node. `uv run pytest -q` — 1706 passed, 1 skipped; coverage — 90.19% line / 79.56% branch; Ruff and formatting, Mypy, and `lint-imports` (8 contracts) pass; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`.
 **Commit:** `perf(opcua): bound browse and subscription traversal`.
 **Rollback:** Revert if conformance fails — but performance critical for edge.
@@ -199,8 +199,8 @@ All tasks checked off. Key accomplishments:
 | 16 | Fix deploy.sh backup (chmod 600) + align production vars | `deploy.sh:271-283`, `docs/.env.production.example` | Medium | Backups copy secrets verbatim; multi-instance vars ignored |
 | 17 | Enforce cert generation + automated renewal + drop `--no-check-certificate` | `docs/cert-manager.sh`, `docker-compose.yml:185` | Medium | Manual cert management; healthcheck bypasses validation |
 
-**Implementation:** Cap aggregate decoded payload. Digest-pin jaeger + harden. Pin builder tools + Trivy HIGH + both platforms. chmod 600 deploy.sh backup. certbot/ACME renewal.
-**Validation:** Regression tests. Memory bounded; supply-chain gaps closed.
+**Implementation:** Added a 4 MiB default aggregate decoded-ByteString budget per bulk request while retaining the per-item cap and result ordering; bounded gateway/Jaeger memory; digest-pinned and hardened Jaeger; pinned pip/setuptools; added HIGH+CRITICAL Trivy gates for amd64 and arm64; restricted backup permissions; aligned the production example with supported single-instance settings; and configured host Certbot webroot renewal with a deploy hook. The browse-tree node budget is configurable through `I3X_OPCUA_BROWSE_TREE_MAX_NODES` (default 50,000; minimum 1).
+**Validation:** Regression tests cover aggregate current and historical writes, budget edge cases, browse configuration, deployment permissions, production environment keys, both Trivy architecture gates, and Certbot/ACME behavior. `uv run pytest -q` — 1724 passed, 1 skipped; coverage — 90.18% line / 79.61% branch; Ruff and formatting, Mypy, `lint-imports` (8 contracts), and `pip-audit` pass (the local project itself is not published on PyPI and is skipped by pip-audit). Compose config validation passes for the main and example stacks; deployment and certificate scripts pass shell syntax checks; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`. Docker image build/run was not available because Docker Desktop's daemon was stopped.
 **Commit:** `fix(security): bound bulk-write memory`, `chore(compose): harden jaeger`, `fix(deps): pin builder tools`, `fix(deploy): chmod backup`, `fix(tls): automate renewal`.
 **Rollback:** Revert if deployment fails — but security critical.
 
@@ -243,7 +243,7 @@ All tasks checked off. Key accomplishments:
 
 | # | Fix | File | Severity | Impact |
 |---|---|---|---|---|
-| 23 | Align production example multi-instance vars | `docs/.env.production.example`, `settings.py:20` | Medium | Multi-instance vars silently ignored |
+| 23 | Align production example multi-instance vars | `docs/.env.production.example`, `settings.py:20` | Medium | **Resolved in Stage 5** — production example now uses supported single-instance keys; multi-instance path routing remains in its dedicated example |
 | 24 | Fix stale README example version | `README.md:588` | Low | `1.1.0` vs `1.21.0` |
 | 25 | Add CHANGELOG.md | (new file) | Low | No changelog to anchor version claims |
 

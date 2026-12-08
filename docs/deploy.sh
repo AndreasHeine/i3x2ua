@@ -47,6 +47,8 @@ CERT_DIR=""
 COMPOSE_FILE=""
 HTTP_PORT="8080"    # Host port mapped to the nginx HTTP listener (docker-compose.yml).
 HTTPS_PORT="8443"   # Host port mapped to the nginx HTTPS listener (docker-compose.yml).
+HTTP_PORT_OVERRIDE=0
+HTTPS_PORT_OVERRIDE=0
 
 # Check prerequisites
 check_prerequisites() {
@@ -160,6 +162,12 @@ init_deployment() {
     mkdir -p "$CERT_DIR"
     log_info "✓ Certificate directory ready"
 
+    # ACME webroot challenges are served by nginx on the HTTP listener.
+    mkdir -p "${PROJECT_DIR}/certbot/www/.well-known/acme-challenge"
+    chmod 755 "${PROJECT_DIR}/certbot" "${PROJECT_DIR}/certbot/www"
+    chmod 755 "${PROJECT_DIR}/certbot/www/.well-known" "${PROJECT_DIR}/certbot/www/.well-known/acme-challenge"
+    log_info "✓ ACME webroot ready"
+
     # Create necessary directories
     mkdir -p "${PROJECT_DIR}/monitoring"
     log_info "✓ Monitoring directory ready"
@@ -208,7 +216,17 @@ test_deployment() {
     local port="$HTTP_PORT"
     if [ "$NGINX_HTTPS_ENABLED" = "1" ]; then
         protocol="https"
-        port="$HTTPS_PORT"
+        if [ "$HTTPS_PORT_OVERRIDE" = "1" ]; then
+            port="$HTTPS_PORT"
+        else
+            port="${NGINX_HOST_HTTPS_PORT:-$HTTPS_PORT}"
+        fi
+    else
+        if [ "$HTTP_PORT_OVERRIDE" = "1" ]; then
+            port="$HTTP_PORT"
+        else
+            port="${NGINX_HOST_HTTP_PORT:-$HTTP_PORT}"
+        fi
     fi
 
     # nginx serves on loopback ports from the shipped compose mapping; the server
@@ -269,7 +287,11 @@ backup_data() {
     log_section "Backing Up Data"
 
     local backup_dir="${PROJECT_DIR}/backups/$(date +%Y%m%d_%H%M%S)"
+    # Backups contain the complete .env (including secrets) and private keys. Restrict access
+    # from creation onward, then enforce owner-only permissions even if the directory existed.
+    umask 077
     mkdir -p "$backup_dir"
+    chmod 700 "$backup_dir"
 
     # Backup certificates
     if [ -d "$CERT_DIR" ]; then
@@ -277,8 +299,10 @@ backup_data() {
         log_info "✓ Certificates backed up"
     fi
 
-    # Backup .env (without secrets visible)
+    # Keep the complete .env for recovery, but make the backup owner-readable only.
     cp "$ENV_FILE" "$backup_dir/.env.bak"
+    chmod -R go-rwx "$backup_dir"
+    chmod 600 "$backup_dir/.env.bak"
     log_info "✓ Configuration backed up"
 
     log_info "Backups saved to: $backup_dir"
@@ -361,10 +385,12 @@ parse_options() {
                 ;;
             --http-port)
                 HTTP_PORT="$2"
+                HTTP_PORT_OVERRIDE=1
                 shift 2
                 ;;
             --https-port)
                 HTTPS_PORT="$2"
+                HTTPS_PORT_OVERRIDE=1
                 shift 2
                 ;;
             *)

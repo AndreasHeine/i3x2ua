@@ -127,49 +127,87 @@ jobs:
           echo "build_version=${value}" >> "$GITHUB_OUTPUT"
           echo "Resolved BUILD_VERSION=${value}"
 
-      # The image is scanned *before* anything is published: a vulnerable build must never
-      # reach the registry, so the pushable multi-platform build only runs after the gate.
-      # `--load` only supports a single platform, so the scan image is built for amd64 only.
-      - name: Build image for scanning (no push)
-        id: scan_build
+      # Each published architecture is built locally and scanned before the multi-platform
+      # manifest is pushed. Buildx's Docker exporter loads one platform at a time.
+      - name: Build image for scanning (amd64)
+        id: scan_build_amd64
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           push: false
           load: true
           platforms: linux/amd64
-          tags: ${{ steps.image_ref.outputs.name }}:scan-${{ github.sha }}
+          tags: ${{ steps.image_ref.outputs.name }}:scan-amd64-${{ github.sha }}
           build-args: |
             BUILD_VERSION=${{ steps.build_version.outputs.build_version }}
             INSTALL_OTEL=true
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Scan image for vulnerabilities (report)
+      - name: Build image for scanning (arm64)
+        id: scan_build_arm64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          push: false
+          load: true
+          platforms: linux/arm64/v8
+          tags: ${{ steps.image_ref.outputs.name }}:scan-arm64-${{ github.sha }}
+          build-args: |
+            BUILD_VERSION=${{ steps.build_version.outputs.build_version }}
+            INSTALL_OTEL=true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan image for vulnerabilities (amd64 report)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ steps.image_ref.outputs.name }}:scan-${{ github.sha }}
+          image-ref: ${{ steps.image_ref.outputs.name }}:scan-amd64-${{ github.sha }}
           format: sarif
-          output: trivy-results.sarif
+          output: trivy-results-amd64.sarif
           severity: CRITICAL,HIGH
           # Unfixed findings stay visible: a distribution package with no released fix is
           # exactly the case a report must not hide.
           ignore-unfixed: false
 
-      - name: Upload vulnerability scan results
+      - name: Scan image for vulnerabilities (arm64 report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.image_ref.outputs.name }}:scan-arm64-${{ github.sha }}
+          format: sarif
+          output: trivy-results-arm64.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: false
+
+      - name: Upload amd64 vulnerability scan results
         if: ${{ github.event_name != 'pull_request' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          sarif_file: trivy-results.sarif
+          sarif_file: trivy-results-amd64.sarif
+          category: trivy-amd64
 
-      - name: Fail on critical vulnerabilities
-        # Runs on pull requests as well, so a dependency that introduces a CRITICAL CVE is
-        # caught before the image exists in the registry at all.
+      - name: Upload arm64 vulnerability scan results
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: trivy-results-arm64.sarif
+          category: trivy-arm64
+
+      - name: Fail on HIGH and CRITICAL vulnerabilities (amd64)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ steps.image_ref.outputs.name }}:scan-${{ github.sha }}
+          image-ref: ${{ steps.image_ref.outputs.name }}:scan-amd64-${{ github.sha }}
           format: table
-          severity: CRITICAL
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "1"
+
+      - name: Fail on HIGH and CRITICAL vulnerabilities (arm64)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.image_ref.outputs.name }}:scan-arm64-${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: "1"
 

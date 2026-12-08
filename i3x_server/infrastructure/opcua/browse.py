@@ -21,6 +21,7 @@ from asyncua.ua import NodeClass
 from asyncua.ua.object_ids import ObjectIds
 from asyncua.ua.uaerrors import UaStatusCodeError
 
+from i3x_server.config.settings import get_settings
 from i3x_server.domain.ports.opcua import DEFAULT_MAX_NODES_PER_BROWSE, OpcUaNodeInfo
 from i3x_server.infrastructure.opcua.batching import chunked
 
@@ -30,10 +31,6 @@ if TYPE_CHECKING:
     from i3x_server.infrastructure.opcua.client import OpcUaClient
 
 logger = logging.getLogger(__name__)
-
-# Keep traversal state and the returned model bounded on edge deployments. Large servers can
-# narrow their configured browse roots rather than making one startup browse unbounded.
-MAX_BROWSE_TREE_NODES = 50_000
 
 
 async def resolve_browse_roots(client: OpcUaClient) -> list[Node]:
@@ -74,11 +71,13 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
     client.runtime_metrics.browse_tree_calls += 1
     limits = await client.get_operational_limits()
     max_nodes_per_browse = limits.max_nodes_per_browse or DEFAULT_MAX_NODES_PER_BROWSE
+    max_browse_tree_nodes = get_settings().opcua_browse_tree_max_nodes
     logger.info(
-        "OPC UA browse started endpoint=%s browse_concurrency=%d max_nodes_per_browse=%d",
+        "OPC UA browse started endpoint=%s browse_concurrency=%d max_nodes_per_browse=%d max_tree_nodes=%d",
         client.endpoint,
         client.browse_concurrency,
         max_nodes_per_browse,
+        max_browse_tree_nodes,
     )
     roots = await client.resolve_browse_roots()
     output: list[OpcUaNodeInfo] = []
@@ -88,8 +87,8 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
     pending: deque[tuple[Any, str | None]] = deque()
 
     def enforce_node_budget(additional: int = 0) -> None:
-        if len(discovered) + additional > MAX_BROWSE_TREE_NODES:
-            raise ValueError(f"OPC UA browse tree exceeds the {MAX_BROWSE_TREE_NODES}-node limit")
+        if len(discovered) + additional > max_browse_tree_nodes:
+            raise ValueError(f"OPC UA browse tree exceeds the {max_browse_tree_nodes}-node limit")
 
     for root in roots:
         node_id = root.nodeid.to_string()
@@ -114,8 +113,8 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
                 client.browse_children_descriptions(nodes, max_nodes_per_browse),
             ]
         )
-        if len(output) + len(node_infos) > MAX_BROWSE_TREE_NODES:
-            raise ValueError(f"OPC UA browse tree exceeds the {MAX_BROWSE_TREE_NODES}-node limit")
+        if len(output) + len(node_infos) > max_browse_tree_nodes:
+            raise ValueError(f"OPC UA browse tree exceeds the {max_browse_tree_nodes}-node limit")
         output.extend(node_infos)
 
         await client.read_reference_type_browse_names(

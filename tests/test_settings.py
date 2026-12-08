@@ -39,11 +39,35 @@ def test_settings_opcua_request_budgets(monkeypatch: MonkeyPatch) -> None:
     assert settings.opcua_refresh_concurrency == 16
 
 
+def test_settings_opcua_browse_tree_node_budget(monkeypatch: MonkeyPatch) -> None:
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.opcua_browse_tree_max_nodes == 50_000
+
+    monkeypatch.setenv("I3X_OPCUA_BROWSE_TREE_MAX_NODES", "3")
+    assert Settings().opcua_browse_tree_max_nodes == 3
+
+    monkeypatch.setenv("I3X_OPCUA_BROWSE_TREE_MAX_NODES", "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_settings_opcua_request_budget_defaults() -> None:
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert settings.opcua_read_concurrency == 64
     assert settings.opcua_refresh_concurrency == 32
+
+
+def test_settings_base64_total_decode_budget(monkeypatch: MonkeyPatch) -> None:
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.base64_max_total_decode_bytes == 4 * 1024 * 1024
+
+    monkeypatch.setenv("I3X_BASE64_MAX_TOTAL_DECODE_BYTES", "4096")
+    assert Settings().base64_max_total_decode_bytes == 4096
+
+    monkeypatch.setenv("I3X_BASE64_MAX_TOTAL_DECODE_BYTES", "0")
+    with pytest.raises(ValidationError):
+        Settings()
 
 
 @pytest.mark.parametrize("name", ["I3X_OPCUA_READ_CONCURRENCY", "I3X_OPCUA_REFRESH_CONCURRENCY"])

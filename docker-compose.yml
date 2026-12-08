@@ -10,6 +10,7 @@ services:
     # image: ghcr.io/andreasheine/i3x2ua:master
     container_name: i3x2ua
     restart: unless-stopped
+    mem_limit: 1g
     command:
       - python
       - -m
@@ -42,6 +43,7 @@ services:
       # I3X_OPCUA_CLIENT_KEY_PASSWORD: ""  # Optional password for client key.
       # I3X_OPCUA_SERVER_CERT_PATH: ""  # Optional pinned server certificate path.
       I3X_OPCUA_BROWSE_CONCURRENCY: 128  # Max concurrent browse operations (also the transport-level application request gate).
+      I3X_OPCUA_BROWSE_TREE_MAX_NODES: ${I3X_OPCUA_BROWSE_TREE_MAX_NODES:-50000}  # Max unique nodes in a complete browse.
       I3X_OPCUA_READ_CONCURRENCY: 64  # Max concurrent attribute/value read round-trips for request handlers.
       I3X_OPCUA_REFRESH_CONCURRENCY: 32  # Max concurrent round-trips for background model refreshes.
       # I3X_OPCUA_BROWSE_ROOTS: '["nsu=urn:example:plant;s=Machine1","nsu=urn:example:plant;s=Machine2"]'
@@ -65,6 +67,7 @@ services:
       I3X_ENABLE_MCP: 1  # Enable MCP endpoints and tool catalog.
       I3X_MCP_INCLUDE_OPCUA_METADATA: 0  # Include OPC UA metadata in MCP.
       I3X_ENABLE_WRITES: 1  # Enable write operations.
+      I3X_BASE64_MAX_TOTAL_DECODE_BYTES: ${I3X_BASE64_MAX_TOTAL_DECODE_BYTES:-4194304}  # Aggregate decoded ByteString budget per bulk write.
       I3X_OPCUA_CERTS_DIR: ./certs  # Host cert directory reference for documentation parity.
     volumes:
       - ./certs:/app/certs:ro
@@ -101,17 +104,25 @@ services:
       - backend
 
   jaeger:
-    # Pinned to the release that `latest` currently points at (same amd64 digest), so a retag
-    # cannot silently change the tracing backend.
-    image: jaegertracing/all-in-one:1.76.0
+    # Multi-platform index digest for Jaeger 1.76.0; Renovate proposes reviewed digest updates.
+    image: jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
     container_name: i3x2ua-jaeger
     restart: unless-stopped
+    mem_limit: 256m
     command:
       - "--memory.max-traces=10000" # ~ 100 MB RAM
     ports:
       - "127.0.0.1:16686:16686"  # Jaeger UI; keep the tracing console local to the host.
     networks:
       - backend
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
 
   nginx:
     build:
@@ -129,17 +140,17 @@ services:
       i3x2ua:
         condition: service_healthy
     ports:
-      - "8080:80"  # HTTP entrypoint; use for redirects or plain HTTP access.
-      - "8443:443"  # HTTPS entrypoint; access as https://localhost:8443/.
+      - "${NGINX_HOST_HTTP_PORT:-8080}:80"  # HTTP listener; public port 80 is required for ACME HTTP-01.
+      - "${NGINX_HOST_HTTPS_PORT:-8443}:443"  # HTTPS listener.
     environment:
       NGINX_UPSTREAM_HOST: i3x2ua  # Upstream service hostname for proxy_pass.
       NGINX_UPSTREAM_PORT: 8000  # Upstream service port for proxy_pass.
-      NGINX_SERVER_NAME: _  # Server name used in nginx virtual host.
-      NGINX_HTTPS_ENABLED: 1  # Enable HTTPS listener and HTTP->HTTPS redirect.
-      NGINX_HTTPS_REDIRECT_PORT: 8443  # External HTTPS port used in redirect URL.
+      NGINX_SERVER_NAME: ${NGINX_SERVER_NAME:-_}  # Server name used in nginx virtual host.
+      NGINX_HTTPS_ENABLED: ${NGINX_HTTPS_ENABLED:-1}  # Enable HTTPS listener and HTTP->HTTPS redirect.
+      NGINX_HTTPS_REDIRECT_PORT: ${NGINX_HOST_HTTPS_PORT:-8443}  # Public HTTPS port used in redirect URL.
       NGINX_SSL_CERTS_DIR: ./certs  # Host cert directory reference for docs parity.
-      NGINX_SSL_CERTIFICATE: /etc/nginx/certs/https-sample/fullchain.pem  # TLS certificate file in container.
-      NGINX_SSL_CERTIFICATE_KEY: /etc/nginx/certs/https-sample/privkey.pem  # TLS private key file in container.
+      NGINX_SSL_CERTIFICATE: ${NGINX_SSL_CERTIFICATE:-/etc/nginx/certs/https-sample/fullchain.pem}  # TLS certificate file in container.
+      NGINX_SSL_CERTIFICATE_KEY: ${NGINX_SSL_CERTIFICATE_KEY:-/etc/nginx/certs/https-sample/privkey.pem}  # TLS private key file in container.
       NGINX_BASIC_AUTH_ENABLED: 1  # Enable Basic Auth at reverse proxy.
       # Credentials are read from the host .env, never committed here: the gateway authenticates
       # nothing itself, so a committed password would hand anyone with this checkout write access
@@ -155,6 +166,7 @@ services:
       NGINX_RATE_LIMIT_CONN_PER_CLIENT: 64  # Concurrent connections per client (SSE streams count).
     volumes:
       - ./certs:/etc/nginx/certs:ro
+      - ./certbot/www:/var/www/certbot:ro
     read_only: true
     tmpfs:
       - /tmp:size=32m,noexec,nosuid
@@ -178,11 +190,9 @@ services:
     # grace period is long enough for the gateway's 30s drain to close those streams first.
     stop_grace_period: 45s
     healthcheck:
-      # Probes through the proxy rather than the app: it proves the proxy -> upstream path works,
-      # which the app's own /health check cannot (a healthy app behind a broken proxy is unusable).
-      # /v1/info is public because i3X requires it, so the probe needs no credentials. busybox wget
-      # speaks TLS, and the shipped sample certs are self-signed, hence --no-check-certificate.
-      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:${NGINX_HTTPS_PORT:-443}/v1/info || wget -q -O /dev/null http://127.0.0.1:${NGINX_HTTP_PORT:-80}/v1/info"]
+      # Probes through nginx to the app without disabling TLS verification. The internal HTTP-only
+      # /_health location bypasses the HTTPS redirect and proxies to the gateway's static /health.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${NGINX_HTTP_PORT:-80}/_health"]
       interval: 30s
       timeout: 5s
       retries: 3

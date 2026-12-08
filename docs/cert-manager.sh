@@ -222,6 +222,17 @@ validate_letsencrypt() {
     log_info "Let's Encrypt certificate copied to $CERT_DIR"
 }
 
+# Run Certbot's normal renewal check. The installed deploy hook copies renewed material
+# into the Compose-mounted certificate directory and restarts nginx only when a cert renews.
+renew_certificates() {
+    if ! command -v certbot &> /dev/null; then
+        log_error "certbot is not installed"
+        return 1
+    fi
+
+    certbot renew --quiet
+}
+
 # Test certificate with OpenSSL
 test_certificate() {
     if ! check_certificate; then
@@ -261,6 +272,7 @@ Commands:
   test              Test certificate details
   generate-self     Generate self-signed certificate (dev only)
   from-letsencrypt  Copy Let's Encrypt certificate
+  renew             Run Certbot renewal checks (deploy hook runs only after renewal)
   renewal           Check expiration and renewal status
   help              Show this help message
 
@@ -329,6 +341,9 @@ case "$COMMAND" in
         ;;
     from-letsencrypt)
         validate_letsencrypt
+        ;;
+    renew)
+        renew_certificates
         ;;
     renewal)
         check_expiration

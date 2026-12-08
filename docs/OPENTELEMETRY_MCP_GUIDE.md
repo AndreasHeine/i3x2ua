@@ -129,7 +129,9 @@ On error the counter is labelled with `error=true` instead of a status code.
 
 ```bash
 docker run --rm -p 4318:4318 -p 16686:16686 \
-  jaegertracing/all-in-one:latest
+  --memory=256m --pids-limit=128 --read-only --tmpfs /tmp:noexec,nosuid,size=32m \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
 ```
 
 Open `http://localhost:16686` to browse traces.
@@ -148,7 +150,17 @@ services:
     ports:
       - "4318:4318"   # OTLP/HTTP receiver
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    command: ["--memory.max-traces=10000"]
     ports:
       - "16686:16686"
 ```

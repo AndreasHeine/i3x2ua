@@ -69,15 +69,15 @@ def test_the_uv_and_image_digests_are_kept_current_by_the_dependency_bot() -> No
     broad = [
         rule
         for rule in RENOVATE.get("packageRules", [])
-        if rule.get("pinDigests") is True and not rule.get("matchUpdateTypes")
+        if rule.get("pinDigests") is True and not rule.get("matchUpdateTypes") and not rule.get("matchPackageNames")
     ]
     assert broad, (
         "renovate.json must pin digests for image references without restricting the rule to major "
         "updates, otherwise a digest bump is never proposed and every pin goes stale"
     )
 
-    # Compose references stay tag-pinned on purpose: docker-compose.yml builds the local image, and
-    # docs/examples pull the published gateway's floating master tag, which a digest would freeze.
+    # Compose references stay tag-pinned on purpose except Jaeger: the shipped Compose builds the
+    # local image, and docs/examples pull the published gateway's floating master tag.
     for rule in broad:
         assert rule.get("matchManagers") == ["dockerfile"], (
             "digest pinning must cover the Dockerfiles only, not compose files that reference the "
@@ -109,3 +109,21 @@ def test_the_uv_installation_is_pinned_exactly() -> None:
     pinned = UV_INSTALL.search(DOCKERFILE)
     assert pinned is not None, "the Dockerfile must pin uv to one exact version"
     assert pinned.group(1).count(".") == 2, f"uv pin {pinned.group(1)!r} is not an exact version"
+
+
+def test_builder_pip_and_setuptools_are_pinned_exactly() -> None:
+    assert re.search(
+        r"python -m pip install --upgrade pip==\d+\.\d+(?:\.\d+)? setuptools==\d+\.\d+(?:\.\d+)?",
+        DOCKERFILE,
+    ), "builder pip and setuptools must use exact versions, not an unbounded upgrade"
+
+
+def test_jaeger_digest_updates_are_proposed_by_renovate() -> None:
+    rules = [
+        rule
+        for rule in RENOVATE.get("packageRules", [])
+        if "jaegertracing/all-in-one" in rule.get("matchPackageNames", [])
+    ]
+    assert any(rule.get("matchManagers") == ["docker-compose"] and rule.get("pinDigests") is True for rule in rules), (
+        "the Jaeger compose digest needs an automated update rule"
+    )

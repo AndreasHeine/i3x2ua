@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     opcua_client_key_password: str | None = Field(default=None)
     opcua_server_cert_path: str | None = Field(default=None)
     opcua_browse_concurrency: int = Field(default=128, ge=1)
+    # Bound startup and refresh model traversal state/output for large upstream address spaces;
+    # operators may raise this after sizing memory or narrow the configured browse roots.
+    opcua_browse_tree_max_nodes: int = Field(default=50_000, ge=1)
     opcua_read_concurrency: int = Field(default=64, ge=1)
     opcua_refresh_concurrency: int = Field(default=32, ge=1)
     opcua_browse_roots: Annotated[list[str] | None, NoDecode] = None
@@ -77,6 +80,9 @@ class Settings(BaseSettings):
     # writes, and MCP header values). Requests are attacker-sized, so the bound must be applied
     # before the decode can allocate the payload.
     base64_max_decode_bytes: int = Field(default=1_048_576, ge=1)
+    # Bulk value writes retain decoded ByteStrings until their grouped OPC UA writes complete. Bound
+    # the aggregate retained payload per request independently of the per-value ceiling above.
+    base64_max_total_decode_bytes: int = Field(default=4_194_304, ge=1)
     log_level: str = Field(default="INFO")
     # Log rendering: ``text`` keeps the historical ``asctime level name message`` layout,
     # ``json`` emits one JSON object per line. Default text so existing log consumers are unaffected.
@@ -229,6 +235,11 @@ def base64_decode_limit_bytes() -> int:
     Read per call through ``get_settings()`` so the bound reacts to the current environment.
     """
     return get_settings().base64_max_decode_bytes
+
+
+def base64_total_decode_limit_bytes() -> int:
+    """The aggregate decoded ByteString budget for one bulk write request."""
+    return get_settings().base64_max_total_decode_bytes
 
 
 def history_max_range_days() -> int:

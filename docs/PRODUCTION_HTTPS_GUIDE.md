@@ -26,40 +26,28 @@ This guide provides comprehensive instructions for deploying i3x2ua in a product
 ### Basic HTTPS Deployment
 
 ```bash
-# 1. Create certificates directory
-mkdir -p certs
+# 1. Create the development certificate used only to bootstrap the proxy.
+uv run python scripts/generate_https_dev_cert.py
 
-# 2. Place your SSL certificates in the certs/ directory
-# - fullchain.pem
-# - privkey.pem
+# 2. Configure the production template. Set NGINX_SERVER_NAME, I3X_OPCUA_ENDPOINT,
+#    credentials, and a real Basic Auth password. NGINX_HOST_HTTP_PORT must be public port 80.
+cp docs/.env.production.example .env
 
-# 3. Create .env file with production settings
-cat > .env << EOF
-# HTTPS Configuration
-NGINX_HTTPS_ENABLED=1
-NGINX_SERVER_NAME=your-domain.com
-NGINX_SSL_CERTIFICATE=/etc/nginx/certs/fullchain.pem
-NGINX_SSL_CERTIFICATE_KEY=/etc/nginx/certs/privkey.pem
-NGINX_SSL_CERTS_DIR=./certs
+# 3. Start nginx with the bootstrap certificate. It serves the ACME HTTP-01 webroot.
+bash docs/deploy.sh full
 
-# Port Configuration
-NGINX_HTTP_PORT=80
-NGINX_HTTPS_PORT=443
+# 4. Obtain and install the CA-issued certificate, then restart nginx.
+sudo certbot certonly --webroot -w "$(pwd)/certbot/www" \
+  --email admin@your-domain.com --agree-tos --no-eff-email -d your-domain.com
+sudo bash docs/cert-manager.sh from-letsencrypt --domain your-domain.com --cert-dir ./certs/https-sample
+docker compose restart nginx
 
-# i3x2ua Configuration
-I3X_OPCUA_ENDPOINT=opc.tcp://your-opcua-server:4843
-I3X_OPCUA_USERNAME=your-username
-I3X_OPCUA_PASSWORD=your-password
-I3X_LOG_LEVEL=INFO
+# 5. Install the renewal hook and the host Certbot timer (see renewal section below).
+sudo install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+sudo ln -sfn "$(realpath docs/certbot-deploy-hook.sh)" /etc/letsencrypt/renewal-hooks/deploy/i3x2ua
+sudo systemctl enable --now certbot.timer
 
-# BasicAuth (optional)
-NGINX_BASIC_AUTH_ENABLED=0
-EOF
-
-# 4. Start the services
-docker-compose up -d
-
-# 5. Verify the deployment
+# 6. Verify the production endpoint
 curl https://your-domain.com/v1/info
 ```
 
@@ -75,18 +63,22 @@ curl https://your-domain.com/v1/info
 # Install certbot
 sudo apt-get install certbot
 
-# Generate certificate
-sudo certbot certonly --standalone \
-  -d your-domain.com \
-  -d api.your-domain.com
+# Configure NGINX_SERVER_NAME and NGINX_HOST_HTTP_PORT=80 in .env, then start the
+# shipped stack. Its bootstrap cert lets nginx start, and it serves HTTP-01 challenges from
+# ./certbot/www without redirecting them.
+mkdir -p certbot/www/.well-known/acme-challenge
+docker compose up -d
+
+# Generate the certificate through the Compose webroot (include every TLS name you serve).
+sudo certbot certonly --webroot -w "$(pwd)/certbot/www" \
+  --email admin@your-domain.com --agree-tos --no-eff-email \
+  -d your-domain.com -d api.your-domain.com
 
 # Certificates will be in /etc/letsencrypt/live/your-domain.com/
-# Copy to your project
-mkdir -p certs
-sudo cp /etc/letsencrypt/live/your-domain.com/fullchain.pem certs/
-sudo cp /etc/letsencrypt/live/your-domain.com/privkey.pem certs/
-sudo chown $USER:$USER certs/*
-chmod 400 certs/privkey.pem
+# Copy into the directory mounted by the shipped Compose configuration
+sudo bash docs/cert-manager.sh from-letsencrypt \
+  --domain your-domain.com --cert-dir ./certs/https-sample
+docker compose restart nginx
 ```
 
 #### Option B: Using Self-Signed Certificate (Development Only)
@@ -137,13 +129,13 @@ Update your `.env` file:
 # HTTPS Settings
 NGINX_HTTPS_ENABLED=1
 NGINX_SERVER_NAME=api.your-domain.com
-NGINX_SSL_CERTIFICATE=/etc/nginx/certs/fullchain.pem
-NGINX_SSL_CERTIFICATE_KEY=/etc/nginx/certs/privkey.pem
+NGINX_SSL_CERTIFICATE=/etc/nginx/certs/https-sample/fullchain.pem
+NGINX_SSL_CERTIFICATE_KEY=/etc/nginx/certs/https-sample/privkey.pem
 NGINX_SSL_CERTS_DIR=./certs
 
-# Optional: Customize ports
-NGINX_HTTP_PORT=80
-NGINX_HTTPS_PORT=443
+# Public host ports. Port 80 must reach nginx for HTTP-01 renewal.
+NGINX_HOST_HTTP_PORT=80
+NGINX_HOST_HTTPS_PORT=443
 ```
 
 ### 3. Hardening shipped in the proxy
@@ -166,17 +158,28 @@ limiter. To change or drop the limits, set `NGINX_RATE_LIMIT_BURST`,
 `NGINX_RATE_LIMIT_CONN_PER_CLIENT`, or `NGINX_RATE_LIMIT_ENABLED=0`. See
 [NGINX configuration reference](NGINX_CONFIGURATION_REFERENCE.md) for the full picture.
 
-### 4. SSL Certificate Renewal (Let's Encrypt)
+### 4. Automatic SSL Certificate Renewal (Let's Encrypt)
 
 ```bash
-# Automatic renewal cron job
-# Add to crontab: sudo crontab -e
+# Install the checked-in deploy hook. It copies only the certificate matching
+# NGINX_SERVER_NAME from .env, keeps the private key owner-only, and restarts nginx.
+sudo install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+sudo ln -sfn "$(realpath docs/certbot-deploy-hook.sh)" /etc/letsencrypt/renewal-hooks/deploy/i3x2ua
 
-0 2 * * * certbot renew && cp /etc/letsencrypt/live/your-domain.com/fullchain.pem /path/to/project/certs/ && cp /etc/letsencrypt/live/your-domain.com/privkey.pem /path/to/project/certs/ && docker-compose -f /path/to/project/docker-compose.yml restart nginx
+# Debian/Ubuntu's Certbot package provides this timer; it runs renew checks automatically.
+sudo systemctl enable --now certbot.timer
+sudo certbot renew --dry-run
+systemctl list-timers certbot.timer
 
-# Or use renewal hooks
-sudo certbot --deploy-hook "cp /etc/letsencrypt/live/your-domain.com/fullchain.pem /path/to/project/certs/ && cp /etc/letsencrypt/live/your-domain.com/privkey.pem /path/to/project/certs/ && docker-compose -f /path/to/project/docker-compose.yml restart nginx"
+# Run the same renewal check manually when needed
+bash docs/cert-manager.sh renew
 ```
+
+If the installation does not provide `certbot.timer`, schedule `bash docs/cert-manager.sh renew`
+with the host's systemd timer or cron. The deploy hook copies only a renewed certificate matching
+`NGINX_SERVER_NAME`, installs the private key as mode 600, and restarts nginx. It does not restart
+nginx on no-op renewal checks. Nginx fails closed at startup if its configured certificate or key
+is missing; the repository's self-signed certificate is for development only.
 
 ---
 

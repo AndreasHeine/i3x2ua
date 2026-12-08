@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
@@ -131,7 +132,6 @@ def test_current_write_passes_explicit_vqt_fields_to_adapter(
             ]
         },
     )
-
     assert response.status_code == 200
     assert response.json()["success"] is True
     write.assert_awaited_once_with(
@@ -142,6 +142,85 @@ def test_current_write_passes_explicit_vqt_fields_to_adapter(
         timestamp=datetime(2026, 1, 1, 10, tzinfo=timezone.utc),
         verify_metadata=False,
     )
+
+
+def test_current_bulk_write_caps_total_decoded_bytes_before_writing(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("I3X_ENABLE_WRITES", "1")
+    monkeypatch.setenv("I3X_BASE64_MAX_DECODE_BYTES", "8")
+    monkeypatch.setenv("I3X_BASE64_MAX_TOTAL_DECODE_BYTES", "4")
+    _publish_schema(client, {"type": "string", "contentEncoding": "base64"})
+    app = fastapi_app(client)
+    app.state.opcua_client.variant_type_by_node_id["ns=2;s=Temperature"] = "ByteString"
+    write = AsyncMock(wraps=app.state.opcua_client.write_value)
+    monkeypatch.setattr(app.state.opcua_client, "write_value", write)
+    decoded_inputs: list[str] = []
+    decode = base64.b64decode
+
+    def record_decode(value: Any, *args: Any, **kwargs: Any) -> bytes:
+        decoded_inputs.append(value)
+        return decode(value, *args, **kwargs)
+
+    monkeypatch.setattr(base64, "b64decode", record_decode)
+    updates = [
+        {"elementId": "property-abc", "value": {"value": base64.b64encode(payload).decode("ascii")}}
+        for payload in (b"abc", b"def")
+    ]
+
+    response = client.put("/v1/objects/value", json={"updates": updates})
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert [item["success"] for item in results] == [True, False]
+    assert results[1]["responseDetail"]["status"] == 413
+    write.assert_awaited_once()
+    assert write.await_args is not None and write.await_args.args[1] == b"abc"
+    assert decoded_inputs == [base64.b64encode(b"abc").decode("ascii")]
+
+
+def test_history_bulk_write_caps_total_decoded_bytes_before_writing(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("I3X_ENABLE_WRITES", "1")
+    monkeypatch.setenv("I3X_BASE64_MAX_DECODE_BYTES", "8")
+    monkeypatch.setenv("I3X_BASE64_MAX_TOTAL_DECODE_BYTES", "4")
+    app = fastapi_app(client)
+    app.state.model_cache.nodes_by_id["property-abc"].type = "i=15"
+
+    class _AcceptingWriteValidator:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        async def validate(self, _node: Any, _value: Any) -> None:
+            return None
+
+    from i3x_server.api.v1 import object_value_routes
+
+    monkeypatch.setattr(object_value_routes, "WriteValueValidator", _AcceptingWriteValidator)
+    write = AsyncMock()
+    monkeypatch.setattr(app.state.opcua_client, "write_history_value", write)
+    updates = [
+        {
+            "elementId": "property-abc",
+            "value": {
+                "value": base64.b64encode(payload).decode("ascii"),
+                "quality": "Good",
+                "timestamp": "2026-01-01T10:00:00Z",
+            },
+        }
+        for payload in (b"abc", b"def")
+    ]
+
+    response = client.put("/v1/objects/history", json={"updates": updates})
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert [item["success"] for item in results] == [True, False]
+    assert results[1]["responseDetail"]["status"] == 413
+    write.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

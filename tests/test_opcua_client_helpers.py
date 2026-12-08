@@ -218,7 +218,7 @@ async def test_browse_tree_to_relationship_types_uses_type_names(monkeypatch: py
 @pytest.mark.parametrize("child_count", [2, 3])
 async def test_browse_tree_enforces_total_node_budget(monkeypatch: pytest.MonkeyPatch, child_count: int) -> None:
     """The traversal accepts exactly the budget, but rejects an additional unique node."""
-    monkeypatch.setattr("i3x_server.infrastructure.opcua.browse.MAX_BROWSE_TREE_NODES", 3, raising=False)
+    monkeypatch.setenv("I3X_OPCUA_BROWSE_TREE_MAX_NODES", "3")
     client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
     client.limits_cache = OpcUaOperationalLimits(max_nodes_per_browse=2, max_nodes_per_read=2)
 

@@ -38,6 +38,10 @@ coverage*.xml
 # Generated certificate and key material: created at setup with
 # scripts/generate_https_dev_cert.py / scripts/generate_opcua_client_cert.py, never committed.
 certs/**/*.pem
+# ACME HTTP-01 challenge tokens are temporary deployment data, not source files.
+certbot/www/**
+# Deployment backups contain the secret-bearing .env and private certificates.
+/backups/
 
 # IDE / Editor
 .vscode/

@@ -100,6 +100,12 @@ def _parse_as_field(field_name: str, raw: str) -> Any:
     return Settings(**{field_name: value}, _env_file=None).model_dump()[field_name]  # type: ignore[call-arg]
 
 
+def _compose_default(raw: str) -> str:
+    """Use a Compose ``${KEY:-default}`` value when validating the shipped stack defaults."""
+    match = re.fullmatch(r"\$\{[A-Z0-9_]+:-([^}]*)\}", raw)
+    return match.group(1) if match is not None else raw
+
+
 def _default_of(field_name: str) -> Any:
     return Settings(_env_file=None).model_dump()[field_name]  # type: ignore[call-arg]
 
@@ -132,6 +138,8 @@ def test_template_and_compose_values_parse_to_their_declared_types() -> None:
             field_name = _SETTINGS_ENV_NAMES.get(name)
             if field_name is None:
                 continue
+            if source == "docker-compose.yml":
+                raw = _compose_default(raw)
             try:
                 _parse_as_field(field_name, raw)
             except Exception as exc:  # noqa: BLE001 - the failure message is the assertion

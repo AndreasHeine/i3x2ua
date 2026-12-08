@@ -16,11 +16,10 @@ RUN apk add --no-cache \
         openssl-dev \
         pkgconf
 
-# uv is pinned to one exact version so the toolchain does not drift with whatever PyPI publishes
-# next; Renovate's managers read the lockfile and the image references, not a pip install, so a bump
-# here is a deliberate change to this file.
+# pip, setuptools, and uv are pinned to exact versions so a rebuild cannot silently change the
+# builder toolchain. Renovate tracks the pip pins with the Dockerfile and proposes reviewed updates.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install --upgrade pip setuptools \
+    python -m pip install --upgrade pip==26.3 setuptools==84.2.1 \
     && pip install uv==0.10.8
 
 COPY pyproject.toml uv.lock README.md /app/

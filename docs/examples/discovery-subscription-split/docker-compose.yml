@@ -9,6 +9,7 @@ x-i3x2ua-environment: &i3x2ua-environment
   # I3X_OPCUA_CLIENT_KEY_PASSWORD: ""  # Optional password for client key.
   # I3X_OPCUA_SERVER_CERT_PATH: ""  # Optional pinned server certificate path.
   I3X_OPCUA_BROWSE_CONCURRENCY: 128
+  I3X_OPCUA_BROWSE_TREE_MAX_NODES: ${I3X_OPCUA_BROWSE_TREE_MAX_NODES:-50000}
   # I3X_OPCUA_BROWSE_ROOTS: '["nsu=urn:example:plant;s=Machine1","nsu=urn:example:plant;s=Machine2"]'
   I3X_OPCUA_METADATA_CACHE_TTL_SECONDS: 300
   I3X_MODEL_REFRESH_INTERVAL_SECONDS: 60
@@ -104,17 +105,25 @@ services:
       OTEL_SERVICE_NAME: i3x2ua-subscriptions
 
   jaeger:
-    # Pinned to the release that `latest` currently points at (same amd64 digest), so a retag
-    # cannot silently change the tracing backend.
-    image: jaegertracing/all-in-one:1.76.0
+    # Multi-platform index digest for Jaeger 1.76.0; Renovate proposes reviewed digest updates.
+    image: jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
     container_name: i3x2ua-jaeger
     restart: unless-stopped
+    mem_limit: 256m
     command:
       - "--memory.max-traces=10000"
     ports:
       - "127.0.0.1:16686:16686"
     networks:
       - backend
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
 
   nginx:
     build:

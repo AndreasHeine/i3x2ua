@@ -744,6 +744,30 @@ async def test_can_open_new_bin_limits_and_helpers() -> None:
     await service.close()
 
 
+def test_monitoring_helpers_validate_numeric_values_and_client_handles() -> None:
+    assert monitoring._positive_int_or_none(True) is None
+    assert monitoring._positive_int_or_none(None) is None
+    assert monitoring._positive_int_or_none("invalid") is None
+    assert monitoring._positive_int_or_none(0) is None
+    assert monitoring._positive_int_or_none("-1") is None
+    assert monitoring._positive_int_or_none("2") == 2
+
+    assert monitoring._positive_float_or_none(False) is None
+    assert monitoring._positive_float_or_none(None) is None
+    assert monitoring._positive_float_or_none("invalid") is None
+    assert monitoring._positive_float_or_none(0.0) is None
+    assert monitoring._positive_float_or_none("-1.5") is None
+    assert monitoring._positive_float_or_none("2.5") == 2.5
+
+    assert monitoring._to_client_handle(True) is None
+    assert monitoring._to_client_handle(7) == 7
+    assert monitoring._to_client_handle(None) is None
+    assert monitoring._to_client_handle("8") == 8
+    assert monitoring._to_client_handle(SimpleNamespace(Value="9")) == 9
+    assert monitoring._to_client_handle(object()) is None
+    assert monitoring._to_client_handle(SimpleNamespace(Value="invalid")) is None
+
+
 @pytest.mark.asyncio
 async def test_subscription_count_cap_rejects_and_frees_slots() -> None:
     """``I3X_SUBSCRIPTION_MAX_COUNT`` caps *live* subscriptions; a rejection must create no state."""

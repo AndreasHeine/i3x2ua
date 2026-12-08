@@ -129,17 +129,17 @@ class _RecordingHandler:
         self.events: list[Any] = []
         self.gaps = 0
 
-    def datachange_notification(self, node_id: str, value: Any, data_value: DataValueDTO | None) -> None:
+    async def datachange_notification(self, node_id: str, value: Any, data_value: DataValueDTO | None) -> None:
         self.updates.append((node_id, value, data_value))
 
-    def event_notification(self, event: Any) -> None:
+    async def event_notification(self, event: Any) -> None:
         self.events.append(event)
 
-    def notification_gap(self) -> None:
+    async def notification_gap(self) -> None:
         self.gaps += 1
 
 
-def test_notification_bridge_maps_node_id_and_dto() -> None:
+async def test_notification_bridge_maps_node_id_and_dto() -> None:
     handler = _RecordingHandler()
     bridge = _NotificationBridge(handler)
     moment = datetime(2026, 4, 5, 6, 7, tzinfo=timezone.utc)
@@ -147,7 +147,7 @@ def test_notification_bridge_maps_node_id_and_dto() -> None:
     data_value.SourceTimestamp = _server_timestamp(moment)
     notification = SimpleNamespace(monitored_item=SimpleNamespace(ClientHandle=3, Value=data_value))
 
-    bridge.datachange_notification(
+    await bridge.datachange_notification(
         SimpleNamespace(nodeid=SimpleNamespace(to_string=lambda: "ns=2;s=Temp")), 9.0, notification
     )
 
@@ -166,14 +166,16 @@ def test_notification_bridge_maps_node_id_and_dto() -> None:
     ]
 
 
-def test_notification_bridge_drops_notifications_with_unresolvable_node_id(caplog: pytest.LogCaptureFixture) -> None:
+async def test_notification_bridge_drops_notifications_with_unresolvable_node_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     handler = _RecordingHandler()
     bridge = _NotificationBridge(handler)
 
     def broken_to_string() -> str:
         raise RuntimeError("nodeid unusable")
 
-    bridge.datachange_notification(SimpleNamespace(nodeid=SimpleNamespace(to_string=broken_to_string)), 1.0, None)
+    await bridge.datachange_notification(SimpleNamespace(nodeid=SimpleNamespace(to_string=broken_to_string)), 1.0, None)
 
     assert handler.updates == []
     assert "dropping update" in caplog.text
@@ -181,12 +183,14 @@ def test_notification_bridge_drops_notifications_with_unresolvable_node_id(caplo
     assert handler.gaps == 1
 
 
-def test_notification_bridge_passes_none_when_notification_has_no_value() -> None:
+async def test_notification_bridge_passes_none_when_notification_has_no_value() -> None:
     handler = _RecordingHandler()
     bridge = _NotificationBridge(handler)
 
-    bridge.datachange_notification(SimpleNamespace(nodeid=SimpleNamespace(to_string=lambda: "ns=2;s=Temp")), 5.0, None)
-    bridge.datachange_notification(
+    await bridge.datachange_notification(
+        SimpleNamespace(nodeid=SimpleNamespace(to_string=lambda: "ns=2;s=Temp")), 5.0, None
+    )
+    await bridge.datachange_notification(
         SimpleNamespace(nodeid=SimpleNamespace(to_string=lambda: "ns=2;s=Temp")),
         5.0,
         SimpleNamespace(monitored_item=None),
@@ -195,11 +199,11 @@ def test_notification_bridge_passes_none_when_notification_has_no_value() -> Non
     assert [data_value for _node_id, _value, data_value in handler.updates] == [None, None]
 
 
-def test_notification_bridge_forwards_events() -> None:
+async def test_notification_bridge_forwards_events() -> None:
     handler = _RecordingHandler()
     bridge = _NotificationBridge(handler)
     event = SimpleNamespace(event_fields={"EventId": b"\x01"})
-    bridge.event_notification(event)
+    await bridge.event_notification(event)
     assert handler.events == [event]
 
 
@@ -224,7 +228,7 @@ async def test_create_datachange_subscription_wraps_handler_in_bridge() -> None:
 
     assert len(raw.created) == 1
     assert isinstance(raw.created[0], _NotificationBridge)
-    raw.created[0].datachange_notification(
+    await raw.created[0].datachange_notification(
         SimpleNamespace(nodeid=SimpleNamespace(to_string=lambda: "ns=2;s=Temperature")),
         1.5,
         SimpleNamespace(monitored_item=SimpleNamespace(Value=ua.DataValue(ua.Variant(1.5, ua.VariantType.Double)))),

@@ -98,18 +98,18 @@ async def test_reconnect_restores_reads_and_native_subscription(
     reconnected = asyncio.Event()
 
     class Handler:
-        def datachange_notification(self, node_id: str, value: Any, data_value: DataValueDTO | None) -> None:
+        async def datachange_notification(self, node_id: str, value: Any, data_value: DataValueDTO | None) -> None:
             del node_id, data_value
             if value == 42.0:
                 initial_value.set()
             if value == 43.0:
                 changed_value.set()
 
-        def event_notification(self, event: Any) -> None:
+        async def event_notification(self, event: Any) -> None:
             # The port requires both callbacks; this test only monitors data changes.
             del event
 
-        def notification_gap(self) -> None:
+        async def notification_gap(self) -> None:
             # The port requires the gap callback too; this test never drops a notification.
             return None
 

@@ -52,17 +52,17 @@ class _NodeDataChangeHandler:
         self._service = service
         self._bin_id = bin_id
 
-    def datachange_notification(self, node_id: str, value: Any, data_value: DataValueDTO | None) -> None:
+    async def datachange_notification(self, node_id: str, value: Any, data_value: DataValueDTO | None) -> None:
         signal = _signal_from_data_value(data_value)
-        self._service.schedule_node_datachange(node_id, value, signal)
+        await self._service.schedule_node_datachange(node_id, value, signal)
 
-    def notification_gap(self) -> None:
+    async def notification_gap(self) -> None:
         # The adapter dropped a notification from this bin (its node id could not be
         # resolved). The node is unknown, so the loss is attributed to the bin: every
         # subscription monitoring one of its nodes gets a visible sequence gap.
-        self._service.schedule_notification_gap(self._bin_id)
+        await self._service.schedule_notification_gap(self._bin_id)
 
-    def event_notification(self, event: Any) -> None:
+    async def event_notification(self, event: Any) -> None:
         return None
 
 

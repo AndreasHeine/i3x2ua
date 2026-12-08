@@ -22,7 +22,7 @@ from i3x_server.infrastructure.opcua.client import (
     OpcUaClientProtocol,
     OpcUaSubscriptionCapabilities,
 )
-from i3x_server.infrastructure.subscriptions import mapping, monitoring, updates
+from i3x_server.infrastructure.subscriptions import mapping, monitoring
 from i3x_server.infrastructure.subscriptions.monitoring import (
     _add_node_to_bin,
     _capped_limit,
@@ -31,6 +31,7 @@ from i3x_server.infrastructure.subscriptions.monitoring import (
 )
 from i3x_server.infrastructure.subscriptions.service import SubscriptionService, SubscriptionUpdate
 from i3x_server.infrastructure.subscriptions.state import (
+    _NO_SIGNAL,
     _ManagedBin,
     _NodeMonitor,
     _SubscriptionState,
@@ -536,9 +537,9 @@ async def test_shared_queue_overflow_marks_dropped_sequence_range() -> None:
     model = _model()
     assert await service.register_items("c1", subscription_id, ["prop-a"], max_depth=1, model=model) is True
 
-    service.schedule_node_datachange("ns=2;s=Temperature", 1.0)
-    service.schedule_node_datachange("ns=2;s=Temperature", 2.0)
-    service.schedule_node_datachange("ns=2;s=Temperature", 3.0)
+    await service.schedule_node_datachange("ns=2;s=Temperature", 1.0)
+    await service.schedule_node_datachange("ns=2;s=Temperature", 2.0)
+    await service.schedule_node_datachange("ns=2;s=Temperature", 3.0)
 
     # Drain the surviving entry and fan it out directly so the test stays deterministic.
     node_id, value, signal = await service._node_datachange_queue.get()
@@ -2385,7 +2386,7 @@ async def test_native_handler_maps_status_code_and_source_timestamp() -> None:
 
     # The fake hands the port callback straight to the service (the real client wraps it in
     # the adapter's notification bridge, exercised in test_opcua_dto_ports.py).
-    client.handlers[0].datachange_notification(
+    await client.handlers[0].datachange_notification(
         "ns=2;s=Temperature", None, _signed_dto(None, 0x80000000, datetime(2026, 4, 5, 6, 7, tzinfo=timezone.utc))
     )
 
@@ -2411,8 +2412,8 @@ async def test_notification_gap_advances_sequence_and_reports_dropped_range() ->
 
     # The notification is lost (unresolvable node id in the adapter bridge); the bin handler
     # records the gap, then a later notification for the same bin delivers normally.
-    client.handlers[0].notification_gap()
-    client.handlers[0].datachange_notification(
+    await client.handlers[0].notification_gap()
+    await client.handlers[0].datachange_notification(
         "ns=2;s=Temperature", 2.0, _signed_dto(2.0, 0x00000000, datetime(2026, 4, 5, 6, 7, tzinfo=timezone.utc))
     )
 
@@ -2454,7 +2455,7 @@ async def test_notification_gap_for_a_reclaimed_bin_records_nothing() -> None:
         bin_id = next(iter(service._bins))
         del service._bins[bin_id]
 
-    client.handlers[0].notification_gap()
+    await client.handlers[0].notification_gap()
 
     updates = await service.wait_for_updates("c1", created.subscription_id, after_sequence=0, timeout_seconds=0.2)
     assert updates == []
@@ -2705,68 +2706,17 @@ async def test_remember_event_loop_serializes_loop_ownership(monkeypatch: pytest
 
 
 @pytest.mark.asyncio
-async def test_schedule_node_datachange_recovers_if_target_loop_closes_after_check() -> None:
-    """The target loop may close after `is_closed()` and before `call_soon_threadsafe()`."""
+async def test_async_node_datachange_ingress_uses_current_loop_and_queue() -> None:
+    service = SubscriptionService(cast(OpcUaClientProtocol, FakeOpcUaClient()), interval_seconds=1)
 
-    class _ClosingLoop:
-        def is_closed(self) -> bool:
-            return False
-
-        def call_soon_threadsafe(self, *_args: Any) -> None:
-            raise RuntimeError("event loop is closed")
-
-    scheduled: list[object] = []
-    service = SimpleNamespace(
-        _event_loop=_ClosingLoop(),
-        _event_loop_lock=threading.Lock(),
-        _remember_event_loop=lambda: None,
-        _ensure_cleanup_task=lambda: scheduled.append("cleanup"),
-        _enqueue_node_datachange=lambda *args: scheduled.append(args),
-    )
-
-    updates.schedule_node_datachange(cast(Any, service), "ns=2;s=Temperature", 42.0)
+    await service.schedule_node_datachange("ns=2;s=Temperature", 42.0)
 
     assert service._event_loop is asyncio.get_running_loop()
-    assert scheduled[0] == "cleanup"
-    enqueued = cast(tuple[Any, ...], scheduled[1])
-    assert enqueued[0:2] == ("ns=2;s=Temperature", 42.0)
-
-
-@pytest.mark.asyncio
-async def test_schedule_node_datachange_retries_a_concurrently_selected_loop() -> None:
-    scheduled: list[object] = []
-
-    class _AlternateLoop:
-        calls = 0
-
-        def is_closed(self) -> bool:
-            return False
-
-        def call_soon_threadsafe(self, *_args: Any) -> None:
-            self.calls += 1
-
-    alternate_loop = _AlternateLoop()
-    service = SimpleNamespace(
-        _event_loop=None,
-        _event_loop_lock=threading.Lock(),
-        _remember_event_loop=lambda: None,
-        _ensure_cleanup_task=lambda: scheduled.append("cleanup"),
-        _enqueue_node_datachange=lambda *args: scheduled.append(args),
-    )
-
-    class _ClosingLoop:
-        def is_closed(self) -> bool:
-            return False
-
-        def call_soon_threadsafe(self, *_args: Any) -> None:
-            service._event_loop = alternate_loop
-            raise RuntimeError("event loop closed while scheduling")
-
-    service._event_loop = _ClosingLoop()
-    updates.schedule_node_datachange(cast(Any, service), "ns=2;s=Temperature", 42.0)
-
-    assert alternate_loop.calls == 1
-    assert scheduled == []
+    assert service._node_datachange_task is not None
+    queued = service._node_datachange_queue.get_nowait()
+    assert queued[:2] == ("ns=2;s=Temperature", 42.0)
+    assert queued[2] is _NO_SIGNAL
+    await service.close()
 
 
 @pytest.mark.asyncio

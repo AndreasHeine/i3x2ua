@@ -262,13 +262,13 @@ async def test_subscription_flow_records_handles_and_bodies() -> None:
     notifications: list[tuple[str, object]] = []
 
     class _Handler:
-        def datachange_notification(self, node_id: str, value: object, data_value: object) -> None:
+        async def datachange_notification(self, node_id: str, value: object, data_value: object) -> None:
             notifications.append((node_id, value))
 
-        def event_notification(self, event: object) -> None:
+        async def event_notification(self, event: object) -> None:
             del event
 
-        def notification_gap(self) -> None:
+        async def notification_gap(self) -> None:
             pass
 
     subscription = await client.create_datachange_subscription(1000.0, _Handler())
@@ -287,7 +287,7 @@ async def test_subscription_flow_records_handles_and_bodies() -> None:
     assert client.deleted_subscriptions == [subscription]
 
     # The recorded handler receives the notification payload as the service would deliver it.
-    client.handlers[0].datachange_notification("ns=2;s=Temperature", 7.5, None)
+    await client.handlers[0].datachange_notification("ns=2;s=Temperature", 7.5, None)
     assert notifications == [("ns=2;s=Temperature", 7.5)]
 
 

@@ -1,15 +1,14 @@
 """Shared node datachange fan-out and per-subscription update buffering.
 
-The queue decouples OPC UA callbacks from the asyncio loop that serves requests; the
-buffer primitives are the only place a subscription's sequence counter, drop markers,
-and last-value maps change.
+The queue keeps asyncua's publish-notification callback lightweight and decouples
+transport delivery from fan-out; the buffer primitives are the only place a
+subscription's sequence counter, drop markers, and last-value maps change.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from i3x_server.infrastructure.subscriptions import state
@@ -145,95 +144,24 @@ async def _fanout_node_value(
             )
 
 
-def schedule_node_datachange(
+async def schedule_node_datachange(
     service: SubscriptionService,
     node_id: str,
     value: Any,
     signal: state._ValueSignal = state._NO_SIGNAL,
 ) -> None:
-    try:
-        current_loop = asyncio.get_running_loop()
-    except RuntimeError:
-        current_loop = None
-
-    _schedule_on_event_loop(
-        service,
-        current_loop,
-        _enqueue_node_datachange_on_loop,
-        (node_id, value, signal),
-        "Dropping shared node datachange because no running event loop is available",
-        {"node_id": node_id},
-    )
-
-
-def schedule_notification_gap(service: SubscriptionService, bin_id: str) -> None:
-    """Schedule the sequence-gap recording for a notification dropped at the adapter.
-
-    Same loop resolution as :func:`schedule_node_datachange`: the adapter callback may run
-    on another thread, so the gap is queued on the loop that serves the subscriptions.
-    """
-    try:
-        current_loop = asyncio.get_running_loop()
-    except RuntimeError:
-        current_loop = None
-
-    _schedule_on_event_loop(
-        service,
-        current_loop,
-        _enqueue_notification_gap_on_loop,
-        (bin_id,),
-        "Dropping notification gap recording because no running event loop is available",
-        {"bin_id": bin_id},
-    )
-
-
-def _schedule_on_event_loop(
-    service: SubscriptionService,
-    current_loop: asyncio.AbstractEventLoop | None,
-    callback: Callable[..., None],
-    args: tuple[Any, ...],
-    unavailable_message: str,
-    log_extra: dict[str, object],
-) -> None:
     service._remember_event_loop()
-    for _attempt in range(2):
-        with service._event_loop_lock:
-            target_loop = service._event_loop
-            if target_loop is None or target_loop.is_closed():
-                service._event_loop = current_loop
-                target_loop = current_loop
-
-        if target_loop is None:
-            logger.warning(unavailable_message, extra=log_extra)
-            return
-        if target_loop is current_loop:
-            callback(service, *args)
-            return
-
-        try:
-            target_loop.call_soon_threadsafe(callback, service, *args)
-            return
-        except RuntimeError:
-            # A loop can close after the protected ``is_closed`` check. If another
-            # callback changed ownership meanwhile, retry that owner rather than
-            # enqueueing on this caller's unrelated loop.
-            with service._event_loop_lock:
-                if service._event_loop is target_loop:
-                    service._event_loop = current_loop
-    logger.warning(unavailable_message, extra=log_extra)
-
-
-def _enqueue_node_datachange_on_loop(
-    service: SubscriptionService,
-    node_id: str,
-    value: Any,
-    signal: state._ValueSignal,
-) -> None:
     service._ensure_cleanup_task()
     service._enqueue_node_datachange(node_id, value, signal)
 
 
-def _enqueue_notification_gap_on_loop(service: SubscriptionService, bin_id: str) -> None:
+async def schedule_notification_gap(service: SubscriptionService, bin_id: str) -> None:
+    """Schedule the sequence-gap recording for a notification dropped at the adapter.
+
+    asyncua invokes subscription handlers on the client event loop, so enqueue directly
+    rather than bouncing this notification through thread-safe loop scheduling.
+    """
+    service._remember_event_loop()
     service._ensure_cleanup_task()
     service._enqueue_notification_gap(bin_id)
 

@@ -46,21 +46,21 @@ def _touch(service: SubscriptionService, state_obj: state._SubscriptionState) ->
 
 
 def _ensure_cleanup_task(service: SubscriptionService) -> None:
-    with service._lifecycle_lock:
-        if service._closed:
-            # ``close()`` already tore the runtime down; a late call (TTL sweep, datachange callback,
-            # reconnect, sync after shutdown) must not resurrect background tasks.
-            return
-        if service._cleanup_task is None or service._cleanup_task.done():
-            service._cleanup_task = start_tracked_task(service._cleanup_loop(), "subscription cleanup loop", logger)
-        if service._node_datachange_task is None or service._node_datachange_task.done():
-            service._node_datachange_task = start_tracked_task(
-                service._node_datachange_loop(), "subscription datachange loop", logger
-            )
-        if service._shared_polling_task is None or service._shared_polling_task.done():
-            service._shared_polling_task = start_tracked_task(
-                service._shared_polling_loop(), "subscription shared polling loop", logger
-            )
+    # This synchronous check/task creation runs only on the owning asyncio loop and contains
+    # no await, so close() cannot interleave between the closed check and task creation.
+    if service._closed:
+        # ``close()`` already tore the runtime down; a late call must not resurrect tasks.
+        return
+    if service._cleanup_task is None or service._cleanup_task.done():
+        service._cleanup_task = start_tracked_task(service._cleanup_loop(), "subscription cleanup loop", logger)
+    if service._node_datachange_task is None or service._node_datachange_task.done():
+        service._node_datachange_task = start_tracked_task(
+            service._node_datachange_loop(), "subscription datachange loop", logger
+        )
+    if service._shared_polling_task is None or service._shared_polling_task.done():
+        service._shared_polling_task = start_tracked_task(
+            service._shared_polling_loop(), "subscription shared polling loop", logger
+        )
 
 
 async def _cleanup_loop(service: SubscriptionService) -> None:
@@ -168,15 +168,14 @@ async def _close(service: SubscriptionService) -> None:
     # any cleanup so that HTTP connections can be closed while Uvicorn is
     # still in its "Waiting for connections to close" phase.
     async with service._lock:
-        with service._lifecycle_lock:
-            if service._closed:
-                wait_for_existing_close = True
-                subscriptions: list[state._SubscriptionState] = []
-            else:
-                wait_for_existing_close = False
-                service._closed = True
-                service._shutdown_event.set()
-                subscriptions = list(service._subscriptions.values())
+        if service._closed:
+            wait_for_existing_close = True
+            subscriptions: list[state._SubscriptionState] = []
+        else:
+            wait_for_existing_close = False
+            service._closed = True
+            service._shutdown_event.set()
+            subscriptions = list(service._subscriptions.values())
 
     if wait_for_existing_close:
         await service._close_complete_event.wait()

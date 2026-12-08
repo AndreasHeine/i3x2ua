@@ -127,24 +127,24 @@ class _NotificationBridge:
     def __init__(self, handler: OpcUaDataChangeHandler) -> None:
         self._handler = handler
 
-    def datachange_notification(self, node: Any, value: Any, data: Any) -> None:
+    async def datachange_notification(self, node: Any, value: Any, data: Any) -> None:
         try:
             node_id = node.nodeid.to_string()
         except Exception:
             logger.warning("Unable to resolve node_id for datachange notification; dropping update")
-            self._handler.notification_gap()
+            await self._handler.notification_gap()
             return
         monitored_item = getattr(data, "monitored_item", None)
         raw_data_value = getattr(monitored_item, "Value", None)
-        self._handler.datachange_notification(
+        await self._handler.datachange_notification(
             node_id, value, values.to_data_value_dto(raw_data_value) if raw_data_value is not None else None
         )
 
-    def event_notification(self, event: Any) -> None:
-        self._handler.event_notification(event)
+    async def event_notification(self, event: Any) -> None:
+        await self._handler.event_notification(event)
 
-    def notification_gap(self) -> None:
-        self._handler.notification_gap()
+    async def notification_gap(self) -> None:
+        await self._handler.notification_gap()
 
 
 class OpcUaClient:

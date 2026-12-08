@@ -124,12 +124,9 @@ class SubscriptionService:
         # Per-bin counts of notification gaps collapsed by queue overflow (a gap entry evicted
         # from the shared queue); consumed by ``_record_notification_gap`` with its own gap.
         self._dropped_notification_gaps: dict[str, int] = {}
-        # Callback scheduling may arrive from asyncua-owned threads, so an asyncio.Lock cannot
-        # protect event-loop ownership. This lock guards only the loop reference.
+        # Protects loop ownership against synchronous shutdown signals that may arrive from a
+        # foreign thread. asyncua subscription callbacks themselves run on the client loop.
         self._event_loop_lock = threading.Lock()
-        # Synchronous callback/task creation paths also consult the close flag; they cannot await
-        # the async registry lock, so the lifecycle flag and task creation share this short lock.
-        self._lifecycle_lock = threading.Lock()
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._shutdown_event: asyncio.Event = asyncio.Event()
         self._close_complete_event: asyncio.Event = asyncio.Event()
@@ -339,13 +336,13 @@ class SubscriptionService:
         # ``max_nodes`` and ``max_depth_limit`` default to the service's subtree budgets.
         return items._collect_property_source_mappings(self, model, root, max_depth, max_nodes, max_depth_limit)
 
-    def schedule_node_datachange(
+    async def schedule_node_datachange(
         self,
         node_id: str,
         value: Any,
         signal: state._ValueSignal = state._NO_SIGNAL,
     ) -> None:
-        updates.schedule_node_datachange(self, node_id, value, signal)
+        await updates.schedule_node_datachange(self, node_id, value, signal)
 
     def _enqueue_node_datachange(
         self,
@@ -355,8 +352,8 @@ class SubscriptionService:
     ) -> None:
         updates._enqueue_node_datachange(self, node_id, value, signal)
 
-    def schedule_notification_gap(self, bin_id: str) -> None:
-        updates.schedule_notification_gap(self, bin_id)
+    async def schedule_notification_gap(self, bin_id: str) -> None:
+        await updates.schedule_notification_gap(self, bin_id)
 
     def _enqueue_notification_gap(self, bin_id: str) -> None:
         updates._enqueue_notification_gap(self, bin_id)

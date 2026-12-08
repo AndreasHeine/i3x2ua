@@ -171,7 +171,7 @@ All tasks checked off. Key accomplishments:
 
 **Overlap with old Phase 3:** Related to old Phase 3 item "Module-boundary convention for subscription internals" and "Reduce subscription contention."
 
-### Stage 4 — Performance Fixes (Edge CPU/Memory)
+### [x] Stage 4 — Performance Fixes (Edge CPU/Memory)
 
 **Goal:** Remove largest CPU burn on Pi/Revolution Pi. Bound memory growth.
 
@@ -180,9 +180,9 @@ All tasks checked off. Key accomplishments:
 | 11 | Replace `updates_after` deque walk with single-pass `reversed()` | `updates.py:263-278` | High/Medium | Near-quadratic per SSE poll |
 | 12 | Bound total `browse_tree` stack/visited/output | `browse.py:83-130` | Medium | Unbounded growth on large servers |
 
-**Implementation:** `reversed(updates)` (O(1) per element). Bound total output/visited.
-**Validation:** Performance regression tests. CPU burn removed; memory bounded.
-**Commit:** `perf(subscriptions): single-pass updates_after`, `perf(opcua): bound browse_tree`.
+**Implementation:** `updates_after` walks the deque with `reversed()` and stops at the acknowledged cursor, avoiding repeated deque indexing. `browse_tree` uses a FIFO deque and a unique discovered-node set capped at 50,000 nodes; it deduplicates cycles, bounds queued and returned nodes, and raises instead of silently publishing a partial model when the limit is exceeded.
+**Validation:** [x] Regression tests prove deque reads do not index, browse traversal accepts the exact budget, deduplicates a cycle, and rejects an additional unique node. `uv run pytest -q` — 1706 passed, 1 skipped; coverage — 90.19% line / 79.56% branch; Ruff and formatting, Mypy, and `lint-imports` (8 contracts) pass; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`.
+**Commit:** `perf(opcua): bound browse and subscription traversal`.
 **Rollback:** Revert if conformance fails — but performance critical for edge.
 
 **Overlap with old Phase 4:** Related to old Phase 4 item "Reduce model memory use."

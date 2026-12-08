@@ -21,7 +21,7 @@ from asyncua.ua.uaerrors import UaStatusCodeError
 from i3x_server.application.services.model_query import ModelQueryService
 from i3x_server.domain.ports.opcua import DataValueDTO, OpcUaDataChangeHandler, OpcUaNodeInfo
 from i3x_server.infrastructure.opcua.batching import chunked, halved_size, split_batch
-from i3x_server.infrastructure.opcua.browse import _gather_cancelled_on_failure
+from i3x_server.infrastructure.opcua.browse import _gather_cancelled_on_failure, browse_tree
 from i3x_server.infrastructure.opcua.client import (
     OpcUaClient,
     OpcUaNamespaceInfo,
@@ -212,6 +212,83 @@ async def test_browse_tree_to_relationship_types_uses_type_names(monkeypatch: py
     assert model.graph_relationship_names == {"HasEventSource"}
     assert sum("HasEventSource" in relationships for relationships in model.relationships_by_id.values()) == 2
     assert sum("EventSourceOf" in relationships for relationships in model.relationships_by_id.values()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("child_count", [2, 3])
+async def test_browse_tree_enforces_total_node_budget(monkeypatch: pytest.MonkeyPatch, child_count: int) -> None:
+    """The traversal accepts exactly the budget, but rejects an additional unique node."""
+    monkeypatch.setattr("i3x_server.infrastructure.opcua.browse.MAX_BROWSE_TREE_NODES", 3, raising=False)
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    client.limits_cache = OpcUaOperationalLimits(max_nodes_per_browse=2, max_nodes_per_read=2)
+
+    class _NodeId:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+        def to_string(self) -> str:
+            return self.value
+
+    nodes = {node_id: SimpleNamespace(nodeid=_NodeId(node_id)) for node_id in ("root", "child-1", "child-2", "child-3")}
+    raw_node_calls: list[str] = []
+
+    async def resolve_roots() -> list[Any]:
+        return [nodes["root"]]
+
+    async def read_node_infos(entries: list[tuple[Any, str | None]]) -> list[OpcUaNodeInfo]:
+        return [
+            OpcUaNodeInfo(
+                node_id=node.nodeid.to_string(),
+                parent_node_id=parent_id,
+                browse_name=node.nodeid.to_string(),
+                display_name=node.nodeid.to_string(),
+                node_class="Object",
+                data_type=None,
+            )
+            for node, parent_id in entries
+        ]
+
+    async def browse_all_references(
+        node_batch: list[Any],
+        max_nodes_per_browse: int,
+        reference_type_id: int = 0,
+    ) -> list[tuple[Any, list[Any]]]:
+        del max_nodes_per_browse, reference_type_id
+        return [(node, []) for node in node_batch]
+
+    async def browse_children(node_batch: list[Any], max_nodes_per_browse: int) -> list[tuple[Any, list[Any]]]:
+        del max_nodes_per_browse
+        children = [SimpleNamespace(NodeId=_NodeId(f"child-{index}")) for index in range(1, child_count + 1)]
+        cycle_to_root = [SimpleNamespace(NodeId=_NodeId("root"))]
+        return [
+            (
+                node,
+                children
+                if node.nodeid.to_string() == "root"
+                else cycle_to_root
+                if node.nodeid.to_string() == "child-1"
+                else [],
+            )
+            for node in node_batch
+        ]
+
+    def raw_node(node_id: _NodeId) -> Any:
+        raw_node_calls.append(node_id.to_string())
+        return nodes[node_id.to_string()]
+
+    monkeypatch.setattr(client, "resolve_browse_roots", resolve_roots)
+    monkeypatch.setattr(client, "read_node_infos_limited", read_node_infos)
+    monkeypatch.setattr(client, "browse_references_descriptions", browse_all_references)
+    monkeypatch.setattr(client, "browse_children_descriptions", browse_children)
+    monkeypatch.setattr(client, "raw_node", raw_node)
+
+    if child_count == 3:
+        with pytest.raises(ValueError, match="browse tree exceeds.*3-node"):
+            await browse_tree(client)
+        assert raw_node_calls == ["child-1", "child-2", "child-3"]
+    else:
+        assert len(await browse_tree(client)) == 3
+        assert raw_node_calls == ["child-1", "child-2", "root"]
 
 
 class _FakeNode:

@@ -217,8 +217,7 @@ def updates_after(subscription_state: state._SubscriptionState, after_sequence: 
     """
     updates = subscription_state.updates
     delivered: list[SubscriptionUpdate] = []
-    for index in range(len(updates) - 1, -1, -1):
-        item = updates[index]
+    for item in reversed(updates):
         if int(item.sequence_number) <= after_sequence:
             break
         delivered.append(item)

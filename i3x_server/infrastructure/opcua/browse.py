@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Sequence
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,10 @@ if TYPE_CHECKING:
     from i3x_server.infrastructure.opcua.client import OpcUaClient
 
 logger = logging.getLogger(__name__)
+
+# Keep traversal state and the returned model bounded on edge deployments. Large servers can
+# narrow their configured browse roots rather than making one startup browse unbounded.
+MAX_BROWSE_TREE_NODES = 50_000
 
 
 async def resolve_browse_roots(client: OpcUaClient) -> list[Node]:
@@ -77,30 +82,30 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
     )
     roots = await client.resolve_browse_roots()
     output: list[OpcUaNodeInfo] = []
-    visited: set[str] = set()
+    discovered: set[str] = set()
     reference_type_names: dict[str, str] = {}
     reference_type_inverse_names: dict[str, str] = {}
-    stack: list[tuple[Any, str | None]] = [(root, None) for root in roots]
+    pending: deque[tuple[Any, str | None]] = deque()
 
-    while stack:
-        batch_entries = stack[:max_nodes_per_browse]
-        stack = stack[max_nodes_per_browse:]
+    def enforce_node_budget(additional: int = 0) -> None:
+        if len(discovered) + additional > MAX_BROWSE_TREE_NODES:
+            raise ValueError(f"OPC UA browse tree exceeds the {MAX_BROWSE_TREE_NODES}-node limit")
 
-        filtered_entries: list[tuple[Any, str | None]] = []
-        for node, parent_node_id in batch_entries:
-            node_id = node.nodeid.to_string()
-            if node_id in visited:
-                continue
-            visited.add(node_id)
-            filtered_entries.append((node, parent_node_id))
-
-        if not filtered_entries:
+    for root in roots:
+        node_id = root.nodeid.to_string()
+        if node_id in discovered:
             continue
+        enforce_node_budget(1)
+        discovered.add(node_id)
+        pending.append((root, None))
 
-        nodes = [node for node, _ in filtered_entries]
+    while pending:
+        batch_entries = [pending.popleft() for _ in range(min(max_nodes_per_browse, len(pending)))]
+
+        nodes = [node for node, _ in batch_entries]
         node_infos, all_refs, browsed = await _gather_cancelled_on_failure(
             [
-                client.read_node_infos_limited(filtered_entries),
+                client.read_node_infos_limited(batch_entries),
                 client.browse_references_descriptions(
                     nodes,
                     max_nodes_per_browse=max_nodes_per_browse,
@@ -109,6 +114,8 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
                 client.browse_children_descriptions(nodes, max_nodes_per_browse),
             ]
         )
+        if len(output) + len(node_infos) > MAX_BROWSE_TREE_NODES:
+            raise ValueError(f"OPC UA browse tree exceeds the {MAX_BROWSE_TREE_NODES}-node limit")
         output.extend(node_infos)
 
         await client.read_reference_type_browse_names(
@@ -127,7 +134,13 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
         for parent_node, refs in browsed:
             parent_node_id = parent_node.nodeid.to_string()
             for ref in refs:
-                stack.append((client.raw_node(ref.NodeId), parent_node_id))
+                child_node = client.raw_node(ref.NodeId)
+                node_id = child_node.nodeid.to_string()
+                if node_id in discovered:
+                    continue
+                enforce_node_budget(1)
+                discovered.add(node_id)
+                pending.append((child_node, parent_node_id))
 
     logger.info(
         "OPC UA browse finished endpoint=%s node_count=%d duration_s=%.3f",

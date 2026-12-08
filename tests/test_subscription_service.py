@@ -6,6 +6,7 @@ import threading
 import time
 import weakref
 from collections import deque
+from collections.abc import Iterator
 from contextlib import suppress
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -37,6 +38,7 @@ from i3x_server.infrastructure.subscriptions.state import (
     _SubscriptionState,
     _ValueSignal,
 )
+from i3x_server.infrastructure.subscriptions.updates import updates_after
 from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.opcua_value import normalize_opcua_value, quality_from_status_code
 from i3x_server.schemas.state import BuildResult
@@ -2568,6 +2570,46 @@ async def test_cursor_delivery_survives_buffer_eviction() -> None:
     assert delivered is not None
     assert [item.sequence_number for item in delivered] == [3, 4, 5]
     await service.close()
+
+
+def test_updates_after_walks_a_deque_without_indexing() -> None:
+    class _IndexForbiddenBuffer:
+        def __init__(self, items: list[SubscriptionUpdate]) -> None:
+            self.items = items
+
+        def __len__(self) -> int:
+            return len(self.items)
+
+        def __getitem__(self, index: int) -> SubscriptionUpdate:
+            raise AssertionError(f"deque indexing is not allowed: {index}")
+
+        def __reversed__(self) -> Iterator[SubscriptionUpdate]:
+            return reversed(self.items)
+
+    state_obj = _SubscriptionState(
+        subscription_id="sub-1",
+        client_id="c1",
+        display_name=None,
+        monitored_objects={},
+    )
+    state_obj.updates = cast(
+        Any,
+        _IndexForbiddenBuffer(
+            [
+                SubscriptionUpdate(
+                    sequence_number=sequence,
+                    element_id="prop-a",
+                    node_id="ns=2;s=Temp",
+                    value=sequence,
+                    quality=Quality.GOOD,
+                    timestamp="2026-04-05T06:07:00Z",
+                )
+                for sequence in range(1, 5)
+            ]
+        ),
+    )
+
+    assert [item.sequence_number for item in updates_after(state_obj, 2)] == [3, 4]
 
 
 @pytest.mark.asyncio

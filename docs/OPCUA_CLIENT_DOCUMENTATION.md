@@ -127,6 +127,34 @@ Decision logic:
 
 This protects reliability in constrained environments while still enabling real-time behavior where possible.
 
+## Event-driven model refresh
+
+Event-driven refresh is opt-in. The gateway subscribes to model-change and semantic-change
+Events on the OPC UA Server object and performs a full refresh of the configured browse roots.
+It uses the same refresh concurrency budget as periodic refresh. For example:
+
+```dotenv
+I3X_MODEL_CHANGE_EVENT_REFRESH_ENABLED=true
+I3X_MODEL_CHANGE_DEBOUNCE_SECONDS=30
+I3X_MODEL_REFRESH_INTERVAL_SECONDS=10800
+```
+
+The coalescing window starts with the first event and is not extended by later events. A
+change received during a build schedules another build; failures retain the previous model
+and are retried. Actual latency includes the window, OPC UA event delivery, and build time.
+The internal subscription is rechecked and restored on reconnect, and a reconnect schedules a
+reconciliation refresh because events may have been missed. Metadata used by the build is
+invalidated even when its cache TTL is zero.
+
+Keep a positive periodic refresh interval as a safety net. The default interval is **0**,
+meaning periodic refresh is disabled; enabling events does not change it. Not every server
+supports event subscriptions, emits these events for every change, or propagates them to the
+Server notifier. A successful subscription alone does not establish complete coverage. If
+subscription setup fails, startup continues and the gateway periodically retries monitoring;
+periodic refresh remains independent. Event monitoring is disabled by default, so existing
+deployments retain their behavior. Set `I3X_MODEL_CHANGE_EVENT_REFRESH_ENABLED=false` to
+roll back the feature without changing the periodic refresh setting.
+
 ## Metadata Caching
 
 To reduce repeated expensive metadata calls:

@@ -24,6 +24,7 @@ from typing import Any, cast
 from starlette.datastructures import State
 
 from i3x_server.application.ports.subscription import SubscriptionServicePort
+from i3x_server.application.services.model_change_refresh import ModelChangeMonitor
 from i3x_server.application.services.model_query import NamespaceSnapshotCache
 from i3x_server.domain.ports.opcua import OpcUaClientProtocol
 from i3x_server.model.builder import ModelBuilder
@@ -129,6 +130,7 @@ class GatewayState:
     model_published_sequence: int = 0
     model_preload_task: asyncio.Task[None] | None = None
     model_refresh_task: asyncio.Task[None] | None = None
+    model_change_monitor: ModelChangeMonitor | None = None
     opcua_retry_task: asyncio.Task[None] | None = None
 
     # Object-type context machinery.

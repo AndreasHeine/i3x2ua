@@ -34,6 +34,33 @@ _TYPE_DEFINITION_HIERARCHY_CACHE_MAX_ENTRIES = 2048
 _REFERENCE_TYPE_SUPERTYPES_CACHE_MAX_ENTRIES = 1024
 
 
+async def invalidate_model_metadata(client: OpcUaClient) -> None:
+    """Prevent an older namespace/object-type load from republishing after invalidation.
+
+    Callers continue to see the old metadata while in-flight loads finish. After the
+    final wait, the reset is synchronous so a new load cannot slip between the check
+    and the invalidation. Dictionary-cache writers use the generation to reject
+    resolutions started before this reset.
+    """
+    while True:
+        tasks = [
+            task
+            for key, task in client.metadata_load_tasks.items()
+            if key in {"namespace_infos", "object_types"} and not task.done()
+        ]
+        if not tasks:
+            break
+        await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
+    for key in ("namespace_infos", "object_types"):
+        task = client.metadata_load_tasks.get(key)
+        if task is not None and task.done():
+            del client.metadata_load_tasks[key]
+    client.model_metadata_generation += 1
+    client.namespace_infos_cache = None
+    client.object_type_cache = None
+    client.reset_metadata_dict_caches()
+
+
 def is_metadata_cache_entry_fresh(client: OpcUaClient, cached_at: float) -> bool:
     """TTL of 0 means entries never expire, unless explicitly invalidated."""
     if cached_at == _METADATA_INVALIDATED_AT:

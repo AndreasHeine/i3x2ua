@@ -140,6 +140,10 @@
       "line": 95.0,
       "branch": 80.77
     },
+    "i3x_server/application/services/model_change_refresh.py": {
+      "line": 94.44,
+      "branch": 72.73
+    },
     "i3x_server/application/services/model_query.py": {
       "line": 99.02,
       "branch": 94.44
@@ -267,6 +271,10 @@
     "i3x_server/infrastructure/opcua/metrics.py": {
       "line": 83.61,
       "branch": 70.83
+    },
+    "i3x_server/infrastructure/opcua/model_events.py": {
+      "line": 92.5,
+      "branch": 70.0
     },
     "i3x_server/infrastructure/opcua/node_reading.py": {
       "line": 69.73,

@@ -64,9 +64,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     signal_handlers = runtime_setup.install_shutdown_signal_handlers(app, subscription_service)
     if mcp_enabled:
         runtime_setup.configure_mcp_state(app, state)
-    await runtime_setup.start_model_tasks(app, state, startup_mode, opcua_client)
-
     try:
+        await runtime_setup.start_model_tasks(app, state, startup_mode, opcua_client)
         yield
     finally:
         await runtime_setup.shutdown_runtime(app, state, opcua_client, subscription_service, signal_handlers)

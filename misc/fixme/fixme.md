@@ -254,17 +254,17 @@ All tasks checked off. Key accomplishments:
 
 **Overlap with old Phase 3:** Related to old Phase 3 item ".gitignore additions."
 
-### Stage 9 — Error Classification (Enum vs String-Substring)
+### [x] Stage 9 — Error Classification (Enum vs String-Substring)
 
 **Goal:** Replace string-substring error classification with `UaStatusCodeError.code` enum. Remove `"goodnodata"` from missing-token list.
 
-| # | Fix | File | Severity | Impact |
-|---|---|---|---|---|
-| 26 | Enum-based error classification | `recovery.py:247-249`, `values.py:687-699` | Low/Medium | String-substring misclassifies `GoodData` as "missing" |
+| # | Fix | File | Severity | Impact | Status |
+|---|---|---|---|---|---|
+| 26 | Enum-based error classification | `recovery.py:247-252`, `values.py:687-712` | Low/Medium | String-substring misclassifies `GoodData` as "missing" | ✅ Done |
 
-**Implementation:** Classify by `UaStatusCodeError.code` enum. Remove `"goodnodata"` from missing tokens.
-**Validation:** Regression test. Classification correct; retry/split correct.
-**Commit:** `fix(opcua): enum-based error classification`.
+**Implementation:** `is_history_missing_or_unsupported` decides on `UaStatusCodeError.code` (`BadHistoryOperationUnsupported`, `BadNoData`, `BadNoDataAvailable`) and `"goodnodata"` is gone, so a good status carrying no data is no longer a history gap; the wording fallback remains only for errors asyncua raises outside the status-code path. `is_too_many_operations_error` decides on `BadTooManyOperations`, so `BadTooManyMatches`/`BadTooManySessions`/`BadTooManyMonitoredItems` never trigger batch splitting. Codes matched by the previous substring list (`BadNoDataAvailable` via `badnodata`) stay classified as before.
+**Validation:** Tests were added first and failed for `GoodNoData` before implementation: status-code and wording classification for both helpers, an unrelated history status that must stay an error instead of empty, and a `BadTooManyOperations` batch split. `uv run pytest -q` — 1743 passed; coverage — 90.58% line / 80.00% branch, all 109 per-module floors pass (values.py 79.95%/68.97%, recovery.py 95.80%/88.24%); Ruff and formatting, Mypy (239 files), `lint-imports` (8 contracts), `pip-audit`, package build/metadata pass; headless i3X conformance — 56 passed, 0 failed, 2 warnings, 2 skipped; verdict `Full 1.0 Compliance`. Frontend gates were not re-run: no frontend file changed.
+**Commit:** `d7425f6` (`fix(opcua): classify errors by status code`).
 **Rollback:** Revert if asyncua changes error codes — but keep `asyncua==2.2.0` pin.
 
 ---

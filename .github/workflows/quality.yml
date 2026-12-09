@@ -150,7 +150,7 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
-      # 3.14 is the lower bound of requires-python, 3.15 is what the image ships (python:3.15.2-alpine).
+      # 3.14 is the lower bound of requires-python, 3.15 is what the image ships (python:3.15.3-alpine).
       matrix:
         python-version: ["3.14", "3.15"]
     steps:

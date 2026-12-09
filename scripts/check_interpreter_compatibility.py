@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compare the interpreter claims of the pinned dependencies with what this repository runs.
 
-``asyncua`` ships classifiers up to ``3.13`` and ``uvicorn`` up to ``3.14`` while ``pyproject.toml``
-claims ``>=3.14,<3.16`` and the image ships ``python:3.15.2-alpine``, so both libraries run on
-interpreters neither of them declares. A support claim is only a claim unless something checks it, so
-this script reads the packaging metadata of the distributions CI installs and compares it with the
+``asyncua`` and ``uvicorn`` declare support up to ``3.15``, ``pyproject.toml`` claims ``>=3.14,<3.16``,
+and the image ships ``python:3.15.3-alpine``, so the interpreters this repository runs sit at the edge
+of what those libraries claim. A support claim is only a claim unless something checks it, so this
+script reads the packaging metadata of the distributions CI installs and compares it with the
 interpreters CI and the Dockerfile actually run:
 
 - a distribution whose enforced ``Requires-Python`` excludes an interpreter that is run cannot be

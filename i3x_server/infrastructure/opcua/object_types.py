@@ -153,6 +153,7 @@ async def resolve_type_definition_hierarchies(
     type_definition_ids: list[str],
 ) -> dict[str, list[OpcUaTypeDefinitionInfo]]:
     started = perf_counter()
+    metadata_generation = client.model_metadata_generation
     requested_ids = list(dict.fromkeys(type_definition_ids))
     pending = requested_ids
     cached_chains: dict[str, list[OpcUaTypeDefinitionInfo]] = {}
@@ -219,7 +220,8 @@ async def resolve_type_definition_hierarchies(
                 hierarchy.append(type_infos[type_id])
                 stack.extend(reversed(parents_by_id[type_id]))
         hierarchies[root_id] = hierarchy
-        client.store_type_definition_hierarchy(root_id, list(hierarchy))
+        if metadata_generation == client.model_metadata_generation:
+            client.store_type_definition_hierarchy(root_id, list(hierarchy))
     logger.info(
         "OPC UA type hierarchy resolution endpoint=%s requested=%d cache_hits=%d resolved_types=%d duration_s=%.3f",
         client.endpoint,
@@ -237,6 +239,7 @@ async def resolve_reference_type_chain(client: OpcUaClient, type_id: str, in_pro
     Every node reached is cached in its own right, so sibling reference types that
     converge on shared ancestors resolve those ancestors only once.
     """
+    metadata_generation = client.model_metadata_generation
     cached_names = client.cached_reference_type_supertypes(type_id)
     if cached_names is not None:
         return list(cached_names)
@@ -291,7 +294,8 @@ async def resolve_reference_type_chain(client: OpcUaClient, type_id: str, in_pro
                     discovered_names.append(name)
 
     in_progress.discard(type_id)
-    client.store_reference_type_supertypes(type_id, list(discovered_names))
+    if metadata_generation == client.model_metadata_generation:
+        client.store_reference_type_supertypes(type_id, list(discovered_names))
     return list(discovered_names)
 
 

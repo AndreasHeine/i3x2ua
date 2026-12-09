@@ -431,6 +431,15 @@ class FakeOpcUaClient:
             max_monitored_items_per_subscription=1,
         )
 
+    async def invalidate_model_metadata(self) -> None:
+        return None
+
+    async def create_model_change_subscription(self, notify: Any) -> Any:
+        return SimpleNamespace(notify=notify)
+
+    def model_change_subscription_alive(self, subscription: Any) -> bool:
+        return subscription not in self.deleted_subscriptions
+
     async def create_datachange_subscription(self, publishing_interval_ms: float, handler: Any) -> Any:
         del publishing_interval_ms
         self.handlers.append(handler)

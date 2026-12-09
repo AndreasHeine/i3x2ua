@@ -27,6 +27,7 @@ from i3x_server import logging_format, telemetry
 from i3x_server.api.mcp.jsonrpc import shutdown_mcp_transport
 from i3x_server.api.v1.objecttype_helpers import warm_object_type_context
 from i3x_server.application.services.model_cache import build_model
+from i3x_server.application.services.model_change_refresh import ModelChangeMonitor, ModelChangeRefreshCoordinator
 from i3x_server.application.state import GatewayState, gateway_state
 from i3x_server.background_tasks import start_tracked_task
 from i3x_server.config.settings import Settings, get_settings, settings
@@ -331,6 +332,48 @@ async def _run_periodic_model_refresh(app: FastAPI) -> None:
             logger.exception("Periodic model refresh failed")
 
 
+async def _run_event_model_refresh(app: FastAPI) -> None:
+    """Publish a walk started after metadata invalidation, not an older shared walk."""
+    state = gateway_state(app)
+    client = _installed_client(state)
+    previous = state.model_build_task
+    if previous is not None and not previous.done():
+        # Do not cancel a build shared with requests if this worker is shut down.
+        try:
+            await asyncio.shield(previous)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            logger.warning("Earlier model build was cancelled; event refresh will retry")
+        except Exception:
+            logger.warning("Earlier model build failed; event refresh will retry", exc_info=True)
+    async with model_refresh_budget(client):
+        await client.invalidate_model_metadata()
+    sequence_before_refresh = state.model_build_sequence
+    while True:
+        built = await build_model(app, force=True, throttle=lambda: model_refresh_budget(client))
+        if state.model_published_sequence > sequence_before_refresh:
+            break
+        # A walk started before invalidation completed. Joining it does not satisfy this event.
+    async with model_refresh_budget(client):
+        await _warm_object_type_context(app, built)
+    logger.info("Event-driven model refresh finished nodes=%d roots=%d", len(built.nodes_by_id), len(built.root_ids))
+
+
+async def _start_model_change_monitor(app: FastAPI, state: GatewayState, runtime: Settings) -> None:
+    if not runtime.model_change_event_refresh_enabled or state.model_change_monitor is not None:
+        return
+    if runtime.model_refresh_interval_seconds <= 0:
+        logger.warning("Model change event refresh enabled without periodic fallback (refresh interval is zero)")
+    coordinator = ModelChangeRefreshCoordinator(
+        lambda: _run_event_model_refresh(app), debounce_seconds=runtime.model_change_debounce_seconds
+    )
+    monitor = ModelChangeMonitor(_installed_client(state), coordinator)
+    await monitor.start()
+    state.model_change_monitor = monitor
+
+
 def _empty_model_result() -> BuildResult:
     """Empty model placeholder for ``skip_opcua_connect`` and degraded startup."""
     return BuildResult(
@@ -374,6 +417,7 @@ async def _retry_opcua_connect(app: FastAPI, opcua_client: OpcUaClient) -> None:
             continue
         state.ua_startup_mode = "connected"
         logger.info("OPC UA startup retry connected endpoint=%s attempt=%d", runtime.opcua_endpoint, attempt)
+        await _start_model_change_monitor(app, state, runtime)
         if runtime.model_preload_on_startup:
             try:
                 await _run_model_preload(app)
@@ -512,6 +556,8 @@ async def start_model_tasks(app: FastAPI, state: GatewayState, startup_mode: str
         return
 
     state.model_cache = None
+    # Monitor before preload so events during the initial browse schedule another walk.
+    await _start_model_change_monitor(app, state, settings)
     if settings.model_preload_on_startup:
         if settings.model_preload_blocking:
             logger.info("Model preload at startup enabled (blocking)")
@@ -549,6 +595,9 @@ async def shutdown_runtime(
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+    if state.model_change_monitor is not None:
+        await state.model_change_monitor.close()
+        state.model_change_monitor = None
     await subscription_service.close()
     # Close every legacy MCP SSE stream and drop the transport session map. The signal handler
     # only covers terminated processes; a plain shutdown (uvicorn exit, TestClient context)

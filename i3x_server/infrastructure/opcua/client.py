@@ -58,6 +58,7 @@ from i3x_server.infrastructure.opcua import (
     metadata,
     metadata_cache,
     metrics,
+    model_events,
     node_reading,
     object_types,
     recovery,
@@ -233,6 +234,7 @@ class OpcUaClient:
         self.namespace_infos_cache: tuple[float, list[OpcUaNamespaceInfo]] | None = None
         self.object_type_cache: tuple[float, list[OpcUaObjectTypeInfo]] | None = None
         self.metadata_load_tasks: dict[str, asyncio.Future[Any]] = {}
+        self.model_metadata_generation = 0
         self.stale_metadata_incidents: dict[str, tuple[float, int]] = {}
         self._reference_type_supertypes_cache: dict[str, tuple[float, list[str]]] = {}
         self._type_definition_hierarchy_cache: dict[str, tuple[float, list[OpcUaTypeDefinitionInfo]]] = {}
@@ -346,6 +348,10 @@ class OpcUaClient:
         """Drop the node-id keyed caches (reconnect or disconnect made their servers stale)."""
         self._reference_type_supertypes_cache = {}
         self._type_definition_hierarchy_cache = {}
+
+    async def invalidate_model_metadata(self) -> None:
+        """Discard model metadata after older shared loads have finished publishing."""
+        await metadata_cache.invalidate_model_metadata(self)
 
     def _start_metadata_load(self, key: str, loader: Callable[[], Awaitable[_T]]) -> asyncio.Future[_T]:
         return metadata_cache._start_metadata_load(self, key, loader)
@@ -758,6 +764,12 @@ class OpcUaClient:
     # ------------------------------------------------------------------
     # Subscription passthroughs
     # ------------------------------------------------------------------
+
+    async def create_model_change_subscription(self, notify: Callable[[], Awaitable[None]]) -> OpcUaSubscriptionHandle:
+        return await model_events.create_model_change_subscription(self, notify)
+
+    def model_change_subscription_alive(self, subscription: OpcUaSubscriptionHandle) -> bool:
+        return model_events.model_change_subscription_alive(subscription)
 
     async def create_datachange_subscription(
         self, publishing_interval_ms: float, handler: OpcUaDataChangeHandler

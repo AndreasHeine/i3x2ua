@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     opcua_reconnect_request_timeout_seconds: float = Field(default=10.0, gt=0)
     opcua_reconnect_max_delay_seconds: float = Field(default=30.0, ge=1)
     model_refresh_interval_seconds: int = Field(default=0, ge=0)
+    model_change_event_refresh_enabled: bool = Field(default=False)
+    model_change_debounce_seconds: float = Field(default=30, ge=0)
     model_preload_on_startup: bool = Field(default=True)
     model_preload_blocking: bool = Field(default=False)
     fail_startup_on_model_preload_error: bool = Field(default=False)

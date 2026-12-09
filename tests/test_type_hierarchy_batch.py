@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -215,3 +216,58 @@ async def test_type_hierarchy_batch_read_failure_is_not_cached(monkeypatch: pyte
     with pytest.raises(ValueError, match="Cannot resolve type BrowseName"):
         await client.resolve_type_definition_hierarchies(["ns=2;i=1"])
     assert not client._type_definition_hierarchy_cache
+
+
+async def test_old_type_hierarchy_load_cannot_repopulate_invalidated_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read(nodes: list[Any], attr: AttributeIds) -> list[ua.DataValue]:
+        entered.set()
+        await release.wait()
+        return [ua.DataValue(ua.Variant(ua.QualifiedName("OldType", 2))) for _ in nodes]
+
+    async def browse(nodes: list[Any], **kwargs: Any) -> list[tuple[Any, list[ua.ReferenceDescription]]]:
+        return [(node, []) for node in nodes]
+
+    async def limits() -> OpcUaOperationalLimits:
+        return OpcUaOperationalLimits(None, None)
+
+    monkeypatch.setattr(
+        client,
+        "raw_client",
+        SimpleNamespace(get_node=lambda value: SimpleNamespace(nodeid=ua.NodeId.from_string(value))),
+    )
+    monkeypatch.setattr(client, "read_attribute_batch", read)
+    monkeypatch.setattr(client, "browse_references_descriptions", browse)
+    monkeypatch.setattr(client, "get_operational_limits", limits)
+    old_load = asyncio.create_task(client.resolve_type_definition_hierarchies(["ns=2;i=1"]))
+    await entered.wait()
+    await client.invalidate_model_metadata()
+    release.set()
+    await old_load
+    assert client.cached_type_definition_hierarchy("ns=2;i=1") is None
+
+
+async def test_old_reference_type_load_cannot_repopulate_invalidated_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read_name() -> ua.QualifiedName:
+        entered.set()
+        await release.wait()
+        return ua.QualifiedName("OldReference", 2)
+
+    async def browse(nodes: list[Any], **kwargs: Any) -> list[tuple[Any, list[ua.ReferenceDescription]]]:
+        return [(node, []) for node in nodes]
+
+    monkeypatch.setattr(client, "raw_node", lambda _: SimpleNamespace(read_browse_name=read_name))
+    monkeypatch.setattr(client, "browse_references_descriptions", browse)
+    old_load = asyncio.create_task(client.resolve_reference_type_supertype_browse_names("ns=2;i=1"))
+    await entered.wait()
+    await client.invalidate_model_metadata()
+    release.set()
+    await old_load
+    assert client.cached_reference_type_supertypes("ns=2;i=1") is None

@@ -1,6 +1,6 @@
 """The images the gateway is built from must be immutable, and the toolchain too.
 
-A tag is a pointer somebody else can move: `python:3.15.2-alpine` and `node:26-alpine` name whatever
+A tag is a pointer somebody else can move: `python:3.15.3-alpine` and `node:26-alpine` name whatever
 upstream publishes next, so a rebuild - or an attacker with registry write access - changes what the
 published image contains without changing a single line in this repository. A digest pin fixes the
 bytes; Renovate's digest updates are then a proposed PR, not a silent move.

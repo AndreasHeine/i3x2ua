@@ -1,7 +1,7 @@
 """The interpreters the pinned libraries claim to support must actually be exercised.
 
-``asyncua==2.2.0`` and ``uvicorn==0.55.0`` ship classifiers up to **3.15**, and the image ships
-``python:3.15.2-alpine`` - so the ceiling of both claims is inside ``requires-python`` and is
+``asyncua==2.2.0`` and ``uvicorn==0.56.0`` ship classifiers up to **3.15**, and the image ships
+``python:3.15.3-alpine`` - so the ceiling of both claims is inside ``requires-python`` and is
 exercised by the coverage matrix itself. A dedicated compatibility job existed while the ceiling
 was below the project's floor (``asyncua`` 2.1 claimed 3.13), where the project could not be
 installed; once the ceiling moved inside the range the job was removed and the matrix carries the
@@ -34,6 +34,9 @@ JOB = "pytest"
 # The libraries the gateway reaches into most: asyncua's internals are used by recovery.py, and
 # uvicorn owns the server loop the SSE streams run on.
 CLAIMED: tuple[str, ...] = ("asyncua", "uvicorn")
+
+# The interpreters the claim check must cover: the matrix's own versions plus the one the image ships.
+INTERPRETERS: tuple[str, ...] = ("3.13", "3.14", "3.15", "3.15.3")
 
 
 def _job_block(job: str) -> str:
@@ -137,7 +140,7 @@ def test_a_dependency_that_rejects_a_run_interpreter_is_a_problem() -> None:
         [DependencyClaim(name="asyncua", version="2.1.0", requires_python=">=3.14", declared_minors=("3.14",))],
         project_requires_python=PYPROJECT_REQUIRES,
         interpreters=("3.13", "3.14", "3.15"),
-        image_interpreter="3.15.2",
+        image_interpreter="3.15.3",
     )
     assert any("asyncua" in problem and "3.13" in problem for problem in report.problems)
 
@@ -148,7 +151,7 @@ def test_an_unrun_declared_interpreter_is_a_problem() -> None:
         [DependencyClaim(name="asyncua", version="2.1.0", requires_python=">=3.10", declared_minors=("3.10", "3.13"))],
         project_requires_python=PYPROJECT_REQUIRES,
         interpreters=("3.14", "3.15"),
-        image_interpreter="3.15.2",
+        image_interpreter="3.15.3",
     )
     assert any("asyncua" in problem and "compatibility" in problem for problem in report.problems)
 
@@ -159,7 +162,7 @@ def test_a_floor_below_a_dependency_floor_is_a_problem() -> None:
         [DependencyClaim(name="uvicorn", version="0.54.0", requires_python=">=3.16", declared_minors=("3.16",))],
         project_requires_python=PYPROJECT_REQUIRES,
         interpreters=("3.14", "3.15"),
-        image_interpreter="3.15.2",
+        image_interpreter="3.15.3",
     )
     assert any("uvicorn" in problem and "requires-python" in problem for problem in report.problems)
 
@@ -170,19 +173,26 @@ def test_a_ceiling_below_the_shipped_interpreter_is_reported_not_failed() -> Non
         [DependencyClaim(name="asyncua", version="2.1.0", requires_python=">=3.10", declared_minors=("3.10", "3.13"))],
         project_requires_python=PYPROJECT_REQUIRES,
         interpreters=("3.13", "3.14", "3.15"),
-        image_interpreter="3.15.2",
+        image_interpreter="3.15.3",
     )
     assert report.problems == (), f"the claims are enforced, so nothing should fail: {report.problems}"
     assert any("asyncua" in note and "3.15" in note for note in report.notes)
 
 
-@pytest.mark.parametrize("interpreter", ["3.13", "3.14", "3.15", "3.15.2"])
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
 def test_the_image_and_matrix_interpreters_satisfy_every_dependency_claim(interpreter: str) -> None:
     """Every interpreter named in the Dockerfile or CI must be installable for both libraries."""
     claims = dependency_claims(CLAIMED)
     assert claims, "the claimed distributions must be installed"
     for claim in claims:
         assert satisfies_clauses(interpreter, claim.requires_python), f"{claim.name} rejects {interpreter}"
+
+
+def test_the_interpreter_check_covers_the_interpreter_the_image_ships() -> None:
+    """Regression: a base-image bump must move the covered list, not leave it naming the old tag."""
+    shipped = image_interpreter()
+    assert shipped is not None, "the Dockerfile must name the interpreter the image ships"
+    assert shipped in INTERPRETERS, f"the Dockerfile ships {shipped}, which INTERPRETERS does not cover"
 
 
 def test_the_dockerfile_interpreter_is_named_by_the_report() -> None:

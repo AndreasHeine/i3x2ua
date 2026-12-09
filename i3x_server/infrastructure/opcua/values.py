@@ -684,20 +684,32 @@ async def read_history_batch(
     return results
 
 
+# Codes a server answers when it holds no history for a node. A good status with no data
+# is not a history gap, so GoodNoData stays out of this set.
+_HISTORY_MISSING_STATUS_CODES = frozenset(
+    {
+        StatusCodes.BadHistoryOperationUnsupported,
+        StatusCodes.BadNoData,
+        StatusCodes.BadNoDataAvailable,
+    }
+)
+# Servers that answer outside asyncua's status-code path report the same gap in words.
+# "badnodata" stays bad-prefixed so a GoodNoData message is not a gap.
+_HISTORY_MISSING_MARKERS = (
+    "historyoperationunsupported",
+    "historyread not supported",
+    "history read not supported",
+    "badnodata",
+    "no data exists for the requested time range",
+)
+
+
 def is_history_missing_or_unsupported(exc: Exception) -> bool:
+    """History gaps come from the status code, not from the message text."""
+    if isinstance(exc, UaStatusCodeError):
+        return exc.code in _HISTORY_MISSING_STATUS_CODES
     lowered = str(exc).lower()
-    return any(
-        token in lowered
-        for token in (
-            "badhistoryoperationunsupported",
-            "historyoperationunsupported",
-            "historyread not supported",
-            "history read not supported",
-            "badnodata",
-            "goodnodata",
-            "no data exists for the requested time range",
-        )
-    )
+    return any(marker in lowered for marker in _HISTORY_MISSING_MARKERS)
 
 
 async def call_method(client: OpcUaClient, object_node_id: str, method_node_id: str, args: list[Any]) -> Any:

@@ -16,7 +16,7 @@ from asyncua.common.subscription import Subscription
 from asyncua.common.utils import Buffer
 from asyncua.ua.attribute_ids import AttributeIds
 from asyncua.ua.status_codes import StatusCodes
-from asyncua.ua.uaerrors import UaStatusCodeError
+from asyncua.ua.uaerrors import UaError, UaStatusCodeError
 
 from i3x_server.application.services.model_query import ModelQueryService
 from i3x_server.domain.ports.opcua import DataValueDTO, OpcUaDataChangeHandler, OpcUaNodeInfo
@@ -556,6 +556,41 @@ def test_retry_detection_distinguishes_connection_loss_from_timeouts() -> None:
     )
 
 
+def test_history_gap_classification_uses_status_codes_not_error_text() -> None:
+    """History gaps are the bad status codes; a good status with no data is not a gap."""
+
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+
+    assert client.is_history_missing_or_unsupported(_status_error(StatusCodes.BadHistoryOperationUnsupported)) is True
+    assert client.is_history_missing_or_unsupported(_status_error(StatusCodes.BadNoData)) is True
+    assert client.is_history_missing_or_unsupported(_status_error(StatusCodes.BadNoDataAvailable)) is True
+    assert client.is_history_missing_or_unsupported(_status_error(StatusCodes.GoodNoData)) is False
+    assert client.is_history_missing_or_unsupported(_status_error(StatusCodes.BadUserAccessDenied)) is False
+    assert client.is_history_missing_or_unsupported(_status_error(StatusCodes.BadTooManyOperations)) is False
+
+    # Servers that answer outside the status-code path still classify by their wording.
+    assert client.is_history_missing_or_unsupported(RuntimeError("HistoryOperationUnsupported")) is True
+    assert client.is_history_missing_or_unsupported(RuntimeError("BadHistoryOperationUnsupported")) is True
+    assert client.is_history_missing_or_unsupported(RuntimeError("HistoryRead not supported")) is True
+    assert client.is_history_missing_or_unsupported(RuntimeError("BadNoData")) is True
+    assert client.is_history_missing_or_unsupported(RuntimeError("No data exists for the requested time range")) is True
+    assert client.is_history_missing_or_unsupported(RuntimeError("GoodNoData")) is False
+    assert client.is_history_missing_or_unsupported(RuntimeError("different error")) is False
+
+
+def test_batch_limit_classification_uses_status_codes_not_error_text() -> None:
+    """The batch split fires on BadTooManyOperations; the other "too many" codes do not."""
+
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+
+    assert client.is_too_many_operations_error(_status_error(StatusCodes.BadTooManyOperations)) is True
+    assert client.is_too_many_operations_error(_status_error(StatusCodes.BadTooManyMatches)) is False
+    assert client.is_too_many_operations_error(_status_error(StatusCodes.BadTooManySessions)) is False
+    assert client.is_too_many_operations_error(_status_error(StatusCodes.BadTooManyMonitoredItems)) is False
+    assert client.is_too_many_operations_error(RuntimeError("too many operations")) is True
+    assert client.is_too_many_operations_error(RuntimeError("different error")) is False
+
+
 def _client_with_real_uaclient() -> tuple[OpcUaClient, UaClient]:
     client = OpcUaClient(endpoint="opc.tcp://localhost:4840", reconnect_request_timeout_seconds=0.2)
     uaclient = UaClient()
@@ -645,6 +680,58 @@ async def test_read_history_values_treats_unsupported_history_as_empty() -> None
 
     assert len(values["ns=2;s=good"]) == 1
     assert values["ns=2;s=bad"] == []
+
+
+@pytest.mark.asyncio
+async def test_read_history_values_propagates_unrelated_history_status() -> None:
+    """Only missing/unsupported history reads as empty; any other status stays an error."""
+
+    class _HistoryUaClient:
+        async def history_read(self, params: Any) -> list[Any]:
+            del params
+            return [ua.HistoryReadResult(StatusCode=ua.StatusCode(ua.UInt32(StatusCodes.BadUserAccessDenied)))]
+
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    cast(Any, client).raw_client = SimpleNamespace(
+        get_node=lambda node_id: SimpleNamespace(nodeid=ua.NodeId.from_string(node_id)),
+        uaclient=_HistoryUaClient(),
+    )
+    client.limits_cache = OpcUaOperationalLimits(None, None, 10)
+
+    with pytest.raises(UaError):
+        await client.read_history_values(["ns=2;s=denied"], None, None)
+
+
+@pytest.mark.asyncio
+async def test_read_history_batch_splits_on_too_many_operations_status() -> None:
+    """A server-side batch limit reported as a status code halves the batch."""
+
+    class _HistoryUaClient:
+        def __init__(self) -> None:
+            self.batch_sizes: list[int] = []
+
+        async def history_read(self, params: Any) -> list[Any]:
+            self.batch_sizes.append(len(params.NodesToRead))
+            if len(params.NodesToRead) > 1:
+                raise _status_error(StatusCodes.BadTooManyOperations)
+            node_id = params.NodesToRead[0].NodeId.to_string()
+            return [
+                ua.HistoryReadResult(
+                    HistoryData=ua.HistoryData(DataValues=[ua.DataValue(ua.Variant(f"{node_id}:value"))])
+                )
+            ]
+
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    fake_uaclient = _HistoryUaClient()
+    cast(Any, client).raw_client = SimpleNamespace(
+        get_node=lambda node_id: SimpleNamespace(nodeid=ua.NodeId.from_string(node_id)),
+        uaclient=fake_uaclient,
+    )
+
+    results = await client.read_history_batch(ua.ReadRawModifiedDetails(), ["ns=2;s=first", "ns=2;s=second"], None)
+
+    assert fake_uaclient.batch_sizes == [2, 1, 1]
+    assert [result.StatusCode.is_good() for result in results] == [True, True]
 
 
 @pytest.mark.asyncio

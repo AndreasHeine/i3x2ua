@@ -245,8 +245,11 @@ def is_transport_read_failure(exc: Exception) -> bool:
 
 
 def is_too_many_operations_error(exc: Exception) -> bool:
-    text = str(exc).lower()
-    return "badtoomanyoperations" in text or "too many operations" in text
+    """The server rejected the request size; the other "too many" codes are not this one."""
+    if isinstance(exc, UaStatusCodeError):
+        return bool(exc.code == StatusCodes.BadTooManyOperations)
+    lowered = str(exc).lower()
+    return "badtoomanyoperations" in lowered or "too many operations" in lowered
 
 
 def is_continuation_point_invalid(exc: Exception) -> bool:

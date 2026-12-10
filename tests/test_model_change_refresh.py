@@ -360,6 +360,52 @@ async def test_monitor_retries_and_reconciles_then_restores_after_reconnect() ->
     assert client.delete_subscription.await_count == 2
 
 
+async def test_bad_subscription_status_recreates_the_internal_subscription() -> None:
+    refresh = AsyncMock()
+    coordinator = ModelChangeRefreshCoordinator(refresh, debounce_seconds=0, retry_seconds=0.01)
+
+    class Client:
+        def __init__(self) -> None:
+            self.next_id = 0
+            self.active: object | None = None
+            self.status_handlers: list[Any] = []
+            self.deleted: list[Any] = []
+            self.listener: Any = None
+
+        async def create_model_change_subscription(self, notify: Any, lost: Any) -> object:
+            self.next_id += 1
+            self.active = object()
+            self.status_handlers.append(lost)
+            return self.active
+
+        def model_change_subscription_alive(self, subscription: Any) -> bool:
+            return subscription is self.active
+
+        async def delete_subscription(self, subscription: Any) -> None:
+            self.deleted.append(subscription)
+            if subscription is self.active:
+                self.active = None
+
+        def add_reconnect_listener(self, listener: Any) -> None:
+            self.listener = listener
+
+        def remove_reconnect_listener(self, listener: Any) -> None:
+            self.listener = None
+
+    client = Client()
+    monitor = ModelChangeMonitor(cast(OpcUaClientProtocol, client), coordinator, retry_seconds=1)
+    await monitor.start()
+    try:
+        first = client.active
+        assert first is not None
+        await client.status_handlers[0]()
+        await _eventually(lambda: client.next_id == 2)
+        assert client.deleted == [first]
+        await _eventually(lambda: refresh.await_count >= 1)
+    finally:
+        await monitor.close()
+
+
 async def test_lifecycle_starts_monitor_before_blocking_preload_and_closes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -432,6 +478,29 @@ async def test_startup_failure_still_shuts_down_the_monitor(monkeypatch: pytest.
         async with app_factory.lifespan(app):
             pass
     shutdown.assert_awaited_once()
+
+
+async def test_event_monitor_warns_when_periodic_fallback_is_disabled(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tests.opcua_fake import FakeOpcUaClient
+
+    client = FakeOpcUaClient()
+    app = FastAPI()
+    state = install_gateway_state(app, GatewayState(opcua_client=client))
+    runtime = Settings(
+        _env_file=None,
+        model_change_event_refresh_enabled=True,
+        model_refresh_interval_seconds=0,
+    )  # type: ignore[call-arg]
+    await runtime_setup._start_model_change_monitor(app, state, runtime)
+    try:
+        warning = " ".join(record.getMessage() for record in caplog.records)
+        assert "I3X_MODEL_REFRESH_INTERVAL_SECONDS=0" in warning
+        assert "no automatic fallback" in warning.lower()
+    finally:
+        assert state.model_change_monitor is not None
+        await state.model_change_monitor.close()
 
 
 async def test_degraded_startup_creates_monitor_after_connect(monkeypatch: pytest.MonkeyPatch) -> None:

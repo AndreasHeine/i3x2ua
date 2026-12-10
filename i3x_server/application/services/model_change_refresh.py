@@ -85,6 +85,8 @@ class ModelChangeMonitor:
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._closed = False
+        self._recreate_requested = asyncio.Event()
+        self._monitor_wake = asyncio.Event()
         self._listener = self._on_reconnect
 
     async def start(self) -> None:
@@ -101,18 +103,28 @@ class ModelChangeMonitor:
     async def _notification(self) -> None:
         self._coordinator.notify()
 
-    async def _ensure_subscription(self) -> bool:
+    async def _subscription_lost(self) -> None:
+        self._recreate_requested.set()
+        self._monitor_wake.set()
+
+    async def _ensure_subscription(self, *, force: bool = False) -> bool:
         async with self._lock:
             if self._closed:
                 return False
-            if self._subscription is not None and self._client.model_change_subscription_alive(self._subscription):
+            if (
+                not force
+                and self._subscription is not None
+                and self._client.model_change_subscription_alive(self._subscription)
+            ):
                 return False
             if self._subscription is not None:
                 with suppress(Exception):
                     await self._client.delete_subscription(self._subscription)
                 self._subscription = None
             try:
-                self._subscription = await self._client.create_model_change_subscription(self._notification)
+                self._subscription = await self._client.create_model_change_subscription(
+                    self._notification, self._subscription_lost
+                )
             except Exception:
                 logger.warning(
                     "Model change event subscription unavailable; periodic refresh follows its configured interval",
@@ -131,9 +143,15 @@ class ModelChangeMonitor:
 
     async def _monitor(self) -> None:
         while True:
-            await asyncio.sleep(self._retry_seconds)
-            if await self._ensure_subscription():
-                # Reconcile the period when the monitor was unavailable.
+            try:
+                await asyncio.wait_for(self._monitor_wake.wait(), timeout=self._retry_seconds)
+            except TimeoutError:
+                pass
+            self._monitor_wake.clear()
+            force = self._recreate_requested.is_set()
+            self._recreate_requested.clear()
+            if await self._ensure_subscription(force=force):
+                # Reconcile the period when the monitor was unavailable or explicitly lost.
                 self._coordinator.notify()
 
     async def close(self) -> None:

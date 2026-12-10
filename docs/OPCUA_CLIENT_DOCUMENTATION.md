@@ -149,10 +149,14 @@ invalidated even when its cache TTL is zero.
 Keep a positive periodic refresh interval as a safety net. The default interval is **0**,
 meaning periodic refresh is disabled; enabling events does not change it. Not every server
 supports event subscriptions, emits these events for every change, or propagates them to the
-Server notifier. A successful subscription alone does not establish complete coverage. If
-subscription setup fails, startup continues and the gateway periodically retries monitoring;
-periodic refresh remains independent. Event monitoring is disabled by default, so existing
-deployments retain their behavior. Set `I3X_MODEL_CHANGE_EVENT_REFRESH_ENABLED=false` to
+Server notifier. A successful subscription alone does not establish complete coverage. A
+SemanticChangeEvent is generated for qualifying Property value changes (the Property's
+SemanticChange access-level bit is set); it is not a general notification for every metadata
+change. If subscription setup fails, startup continues and the gateway periodically retries
+monitoring. With the default interval of `0`, there is no automatic model-refresh fallback until
+a positive `I3X_MODEL_REFRESH_INTERVAL_SECONDS` is configured. Event monitoring is disabled
+by default, so existing deployments retain their behavior. Set
+`I3X_MODEL_CHANGE_EVENT_REFRESH_ENABLED=false` to
 roll back the feature without changing the periodic refresh setting.
 
 ## Metadata Caching

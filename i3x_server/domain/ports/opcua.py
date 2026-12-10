@@ -84,6 +84,14 @@ class OpcUaTypeDefinitionInfo:
     namespace_uri: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OpcUaDataTypeSchemaMetadata:
+    """Schema-relevant metadata discovered for an OPC UA DataType."""
+
+    enum_strings: tuple[str, ...] | None = None
+    fields: tuple[tuple[str, str], ...] = ()
+
+
 @dataclass(slots=True)
 class OpcUaReferenceInfo:
     target_node_id: str
@@ -282,6 +290,10 @@ class OpcUaClientProtocol(Protocol):
     async def resolve_type_definition_hierarchies(
         self, type_definition_ids: list[str]
     ) -> dict[str, list[OpcUaTypeDefinitionInfo]]: ...
+
+    async def resolve_data_type_schema_metadata(
+        self, data_type_ids: list[str]
+    ) -> dict[str, OpcUaDataTypeSchemaMetadata]: ...
 
     async def get_namespaces(self) -> list[str]: ...
 

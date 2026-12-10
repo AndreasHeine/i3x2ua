@@ -37,6 +37,7 @@ from i3x_server.domain.ports.opcua import (
     OpcUaClientProtocol,
     OpcUaConnectionSnapshot,
     OpcUaDataChangeHandler,
+    OpcUaDataTypeSchemaMetadata,
     OpcUaNamespaceInfo,
     OpcUaNodeInfo,
     OpcUaObjectTypeInfo,
@@ -656,6 +657,12 @@ class OpcUaClient:
         type_definition_ids: list[str],
     ) -> dict[str, list[OpcUaTypeDefinitionInfo]]:
         return await object_types.resolve_type_definition_hierarchies(self, type_definition_ids)
+
+    async def resolve_data_type_schema_metadata(
+        self,
+        data_type_ids: list[str],
+    ) -> dict[str, OpcUaDataTypeSchemaMetadata]:
+        return await object_types.resolve_data_type_schema_metadata(self, data_type_ids)
 
     async def resolve_reference_type_chain(self, type_id: str, in_progress: set[str]) -> list[str]:
         return await object_types.resolve_reference_type_chain(self, type_id, in_progress)

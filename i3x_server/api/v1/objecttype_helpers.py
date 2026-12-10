@@ -209,6 +209,11 @@ async def _build_object_type_context(
         for member in item.members
         if member.node_class.lower() == "variable" and member.data_type
     )
+    data_type_schema_metadata = await objecttype_type_resolution._resolve_data_type_schema_metadata(
+        property_type_element_ids,
+        namespace_infos,
+        opcua_client,
+    )
     resolved_custom_datatypes = await objecttype_type_resolution._resolve_custom_scalar_datatype_schemas(
         property_type_element_ids,
         namespace_infos,
@@ -232,6 +237,7 @@ async def _build_object_type_context(
                     element_ids_by_node_id,
                     {},
                     resolved_data_type_schemas,
+                    data_type_schema_metadata,
                 )
                 for item in chunk
             ]
@@ -264,6 +270,7 @@ async def _build_object_type_context(
                 namespace_infos,
                 resolved_datatype.scalar_schema if resolved_datatype is not None else None,
                 resolved_datatype.browse_name if resolved_datatype is not None else None,
+                data_type_schema_metadata,
             )
             is not None
         ):
@@ -306,6 +313,7 @@ async def _build_object_type_context(
             namespace_infos,
             resolved_datatype.scalar_schema if resolved_datatype is not None else None,
             resolved_datatype.browse_name if resolved_datatype is not None else None,
+            data_type_schema_metadata,
         )
         if datatype_item is not None:
             items.append(datatype_item)

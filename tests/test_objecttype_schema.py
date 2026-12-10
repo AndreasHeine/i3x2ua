@@ -15,6 +15,7 @@ from asyncua.ua.object_ids import ObjectIds
 from jsonschema import Draft202012Validator
 
 from i3x_server.api.v1.object_helpers import _object_type_element_id
+from i3x_server.domain.ports.opcua import OpcUaDataTypeSchemaMetadata
 from i3x_server.infrastructure.opcua.client import OpcUaNamespaceInfo, OpcUaObjectTypeInfo, OpcUaObjectTypeMemberInfo
 from i3x_server.schemas import objecttype_annotations, objecttype_registry, objecttype_schema
 from i3x_server.schemas.objecttype_schema import build_object_type_schema
@@ -932,6 +933,73 @@ def test_enum_annotation_string_maps_to_integer_enum() -> None:
     assert schema["type"] == "integer"
     assert isinstance(schema.get("enum"), list)
     assert schema.get("x-opcua-enumNames")
+
+
+def test_enum_strings_enrich_structured_datatype_fields_recursively() -> None:
+    root_type_id = "nsu=urn:plant;i=100"
+    nested_type_id = "nsu=urn:plant;i=101"
+    enum_type_id = "nsu=urn:plant;i=102"
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "Status": {"$ref": "#/$defs/StatusValue"},
+            "Details": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"Mode": {"type": "string", "enum": ["Normal"]}},
+                },
+            },
+        },
+        "$defs": {"StatusValue": {"type": "integer"}},
+    }
+    metadata = {
+        root_type_id: OpcUaDataTypeSchemaMetadata(fields=(("Status", enum_type_id), ("Details", nested_type_id))),
+        nested_type_id: OpcUaDataTypeSchemaMetadata(fields=(("Mode", enum_type_id),)),
+        enum_type_id: OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE")),
+    }
+
+    objecttype_schema._apply_data_type_schema_metadata(schema, root_type_id, metadata)
+
+    assert schema["$defs"]["StatusValue"] == {
+        "type": "integer",
+        "enum": [0, 1],
+        "x-opcua-enumStrings": ["NORMAL", "FAILURE"],
+    }
+    mode_schema = schema["properties"]["Details"]["items"]["properties"]["Mode"]
+    assert mode_schema == {
+        "type": "integer",
+        "enum": [0, 1],
+        "x-opcua-enumStrings": ["NORMAL", "FAILURE"],
+    }
+
+
+def test_structured_datatype_schema_applies_enum_strings_to_declared_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @dataclass(slots=True)
+    class _Carrier:
+        State: int
+
+    data_type_id = "nsu=urn:plant;i=100"
+    enum_type_id = "nsu=urn:plant;i=102"
+    monkeypatch.setattr(objecttype_schema, "_resolve_structure_type", lambda _type_id: _Carrier)
+
+    schema = objecttype_schema.build_data_type_schema(
+        data_type_id,
+        [OpcUaNamespaceInfo(uri="urn:plant", display_name="Plant")],
+        data_type_schema_metadata={
+            data_type_id: OpcUaDataTypeSchemaMetadata(fields=(("State", enum_type_id),)),
+            enum_type_id: OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE")),
+        },
+    )
+
+    assert schema is not None
+    assert schema["properties"]["State"] == {
+        "type": "integer",
+        "enum": [0, 1],
+        "x-opcua-enumStrings": ["NORMAL", "FAILURE"],
+    }
 
 
 def test_server_status_datatype_state_schema_maps_to_integer() -> None:

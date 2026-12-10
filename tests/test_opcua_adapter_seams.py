@@ -37,6 +37,7 @@ PUBLIC_SEAMS = (
     "resolve_browse_roots",
     "browse_children_descriptions",
     "browse_references_descriptions",
+    "resolve_data_type_schema_metadata",
     "browse_with_retry",
     "browse_next_with_retry",
     "read_slot",

@@ -18,6 +18,7 @@ from i3x_server.api.v1 import (
     object_helpers,
     object_value_helpers,
     objecttype_helpers,
+    objecttype_runtime_flags,
     objecttype_schema_utils,
     objecttype_type_resolution,
     objecttype_ua_names,
@@ -33,7 +34,7 @@ from i3x_server.api.v1.contracts import (
 from i3x_server.api.v1.write_validation import WriteValidationError, WriteValueValidator
 from i3x_server.application.services.model_query import _relationship_type_items
 from i3x_server.application.state import GatewayState
-from i3x_server.domain.ports.opcua import DataValueDTO
+from i3x_server.domain.ports.opcua import DataValueDTO, OpcUaDataTypeSchemaMetadata
 from i3x_server.domain.utils import display_name_for_uri
 from i3x_server.infrastructure.opcua.client import (
     OpcUaClientProtocol,
@@ -219,6 +220,37 @@ def test_unresolved_builtin_datatype_fallback_is_unconstrained(monkeypatch: pyte
         validator.validate(value)
 
 
+@pytest.mark.asyncio
+async def test_data_type_schema_metadata_expands_nested_field_ids() -> None:
+    source_type_id = "nsu=urn:plant;i=100"
+
+    class Client:
+        async def resolve_data_type_schema_metadata(
+            self,
+            type_ids: list[str],
+        ) -> dict[str, OpcUaDataTypeSchemaMetadata]:
+            assert type_ids == ["ns=1;i=100"]
+            return {
+                "ns=1;i=100": OpcUaDataTypeSchemaMetadata(fields=(("Mode", "ns=1;i=101"),)),
+                "ns=1;i=101": OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE")),
+            }
+
+    namespace_infos = [
+        OpcUaNamespaceInfo(uri="http://opcfoundation.org/UA/", display_name="UA"),
+        OpcUaNamespaceInfo(uri="urn:plant", display_name="Plant"),
+    ]
+    result = await objecttype_type_resolution._resolve_data_type_schema_metadata(
+        {source_type_id},
+        namespace_infos,
+        cast(OpcUaClientProtocol, Client()),
+    )
+
+    assert result == {
+        source_type_id: OpcUaDataTypeSchemaMetadata(fields=(("Mode", "nsu=urn:plant;i=101"),)),
+        "nsu=urn:plant;i=101": OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE")),
+    }
+
+
 @pytest.mark.parametrize(
     ("builtin_node_id", "expected"),
     [
@@ -350,6 +382,85 @@ async def test_object_type_context_applies_resolved_custom_datatype_schema() -> 
     assert datatype.elementId.endswith(":byte:i-3001")
     scalar_branch = next(branch for branch in datatype.schema_["oneOf"] if branch.get("type") == "integer")
     assert scalar_branch == {"type": "integer", "minimum": 0, "maximum": 255}
+
+
+@pytest.mark.asyncio
+async def test_object_type_context_applies_enum_strings_to_custom_enum_datatype(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(objecttype_runtime_flags, "_include_mcp_opcua_metadata", lambda: True)
+    source_type_id = "nsu=urn:plant;i=6450"
+    member = OpcUaObjectTypeInfo(
+        node_id="ns=2;i=1000",
+        parent_node_id=None,
+        browse_name="MachineType",
+        display_name="MachineType",
+        properties={"State": source_type_id},
+        members=[
+            OpcUaObjectTypeMemberInfo(
+                node_id="ns=2;i=1001",
+                browse_name="State",
+                display_name="State",
+                description=None,
+                node_class="Variable",
+                data_type=source_type_id,
+                value_rank=-1,
+            )
+        ],
+    )
+
+    class Client:
+        async def resolve_data_type_schema_metadata(
+            self,
+            type_ids: list[str],
+        ) -> dict[str, OpcUaDataTypeSchemaMetadata]:
+            assert type_ids == ["ns=1;i=6450"]
+            return {"ns=1;i=6450": OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE"))}
+
+        async def resolve_type_definition_hierarchies(self, type_ids: list[str]) -> dict[str, list[Any]]:
+            assert type_ids == ["ns=1;i=6450"]
+            return {
+                "ns=1;i=6450": [
+                    SimpleNamespace(node_id=source_type_id, browse_name="MachineState"),
+                    SimpleNamespace(node_id="ns=0;i=29", browse_name="Enumeration"),
+                ]
+            }
+
+    namespace_infos = [
+        OpcUaNamespaceInfo(uri="http://opcfoundation.org/UA/", display_name="UA"),
+        OpcUaNamespaceInfo(uri="urn:plant", display_name="Plant"),
+    ]
+    model = BuildResult(
+        {
+            "property": ModelNode(
+                id="property",
+                name="State",
+                kind="property",
+                type=source_type_id,
+                source_node_id="ns=2;i=1001",
+            )
+        },
+        [],
+        {},
+        {},
+        {},
+        {},
+    )
+
+    context = await objecttype_helpers._build_object_type_context(
+        model,
+        namespace_infos,
+        cast(OpcUaClientProtocol, Client()),
+        [member],
+    )
+
+    machine_type = next(item for item in context.items if item.displayName == "MachineType")
+    assert machine_type.schema_["properties"]["State"]["enum"] == [0, 1]
+    assert machine_type.schema_["properties"]["State"]["x-opcua-enumStrings"] == ["NORMAL", "FAILURE"]
+    datatype = next(item for item in context.items if item.sourceTypeId == source_type_id)
+    scalar_branch = next(branch for branch in datatype.schema_["oneOf"] if branch.get("type") == "integer")
+    assert scalar_branch["enum"] == [0, 1]
+    assert scalar_branch["x-opcua-enumStrings"] == ["NORMAL", "FAILURE"]
 
 
 def test_custom_scalar_datatype_object_type_uses_resolved_primitive_schema(

@@ -20,6 +20,7 @@ from typing import Any
 from i3x_server.domain.ports.opcua import (
     DataValueDTO,
     OpcUaConnectionSnapshot,
+    OpcUaDataTypeSchemaMetadata,
     OpcUaNamespaceInfo,
     OpcUaNodeInfo,
     OpcUaObjectTypeInfo,
@@ -263,6 +264,12 @@ class FakeOpcUaClient:
         self, type_definition_ids: list[str]
     ) -> dict[str, list[OpcUaTypeDefinitionInfo]]:
         return {type_definition_id: [] for type_definition_id in type_definition_ids}
+
+    async def resolve_data_type_schema_metadata(
+        self, data_type_ids: list[str]
+    ) -> dict[str, OpcUaDataTypeSchemaMetadata]:
+        del data_type_ids
+        return {}
 
     async def read_value(self, node_id: str) -> Any:
         return self.values[node_id]

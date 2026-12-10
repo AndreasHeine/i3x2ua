@@ -39,7 +39,11 @@ from i3x_server.api.v1.objecttype_ua_names import (
     _is_standard_ua_namespace_node_id,
     _standard_ua_type_name,
 )
-from i3x_server.application.ports.opcua import OpcUaClientProtocol, OpcUaNamespaceInfo
+from i3x_server.application.ports.opcua import (
+    OpcUaClientProtocol,
+    OpcUaDataTypeSchemaMetadata,
+    OpcUaNamespaceInfo,
+)
 from i3x_server.domain.utils import (
     I3X_UNKNOWN_NAMESPACE_URI,
     canonical_namespace_uri,
@@ -48,6 +52,7 @@ from i3x_server.domain.utils import (
     namespace_uri_from_expanded_node_id,
 )
 from i3x_server.schemas.objecttype_schema import (
+    _apply_data_type_schema_metadata,
     build_data_type_schema,
     json_schema_for_opcua_type,
     remove_opcua_schema_fields,
@@ -182,10 +187,13 @@ def _datatype_object_type_from_source_type_id(
     namespace_infos: list[OpcUaNamespaceInfo],
     resolved_scalar_schema: Mapping[str, Any] | None = None,
     resolved_browse_name: str | None = None,
+    data_type_schema_metadata: Mapping[str, OpcUaDataTypeSchemaMetadata] | None = None,
 ) -> ObjectTypeResponse | None:
     schema: Mapping[str, Any] | None = None
     if resolved_scalar_schema is not None:
         scalar_schema = dict(resolved_scalar_schema)
+        if data_type_schema_metadata:
+            _apply_data_type_schema_metadata(scalar_schema, source_type_id, data_type_schema_metadata)
         schema = {
             "oneOf": [
                 {"type": "null"},
@@ -196,6 +204,12 @@ def _datatype_object_type_from_source_type_id(
                 },
             ]
         }
+    elif data_type_schema_metadata:
+        schema = build_data_type_schema(
+            source_type_id,
+            namespace_infos,
+            data_type_schema_metadata=data_type_schema_metadata,
+        )
     else:
         schema = build_data_type_schema(source_type_id, namespace_infos)
 
@@ -207,6 +221,12 @@ def _datatype_object_type_from_source_type_id(
             fallback_scalar_schema = _scalar_schema_for_standard_ua_datatype_node_id(source_type_id)
         if fallback_scalar_schema is None:
             return None
+        if data_type_schema_metadata:
+            _apply_data_type_schema_metadata(
+                fallback_scalar_schema,
+                source_type_id,
+                data_type_schema_metadata,
+            )
         schema = (
             {
                 "oneOf": [
@@ -316,6 +336,51 @@ def _indexed_node_id_for_hierarchy_lookup(
         if namespace_info.uri == namespace_uri:
             return f"ns={namespace_index};{match.group(2)}"
     return expanded_node_id
+
+
+async def _resolve_data_type_schema_metadata(
+    data_type_ids: set[str],
+    namespace_infos: list[OpcUaNamespaceInfo],
+    opcua_client: OpcUaClientProtocol,
+) -> dict[str, OpcUaDataTypeSchemaMetadata]:
+    resolver = getattr(opcua_client, "resolve_data_type_schema_metadata", None)
+    if not callable(resolver):
+        return {}
+
+    expanded_by_indexed: dict[str, str] = {}
+    for type_id in data_type_ids:
+        if not type_id:
+            continue
+        expanded_type_id = expanded_node_id(type_id, namespace_infos)
+        if not re.match(r"^(?:nsu=[^;]+;|ns=\d+;)?[isgb]=.+$", expanded_type_id, flags=re.IGNORECASE):
+            continue
+        expanded_by_indexed[_indexed_node_id_for_hierarchy_lookup(expanded_type_id, namespace_infos)] = expanded_type_id
+    if not expanded_by_indexed:
+        return {}
+
+    try:
+        raw_metadata = await resolver(sorted(expanded_by_indexed))
+    except Exception:
+        logger.warning("DataType schema metadata resolution failed", exc_info=True)
+        return {}
+    if not isinstance(raw_metadata, Mapping):
+        return {}
+
+    resolved: dict[str, OpcUaDataTypeSchemaMetadata] = {}
+    for raw_type_id, metadata in raw_metadata.items():
+        if not isinstance(raw_type_id, str) or not isinstance(metadata, OpcUaDataTypeSchemaMetadata):
+            continue
+        expanded_type_id = expanded_by_indexed.get(raw_type_id, expanded_node_id(raw_type_id, namespace_infos))
+        fields = tuple(
+            (field_name, expanded_node_id(field_type_id, namespace_infos))
+            for field_name, field_type_id in metadata.fields
+            if field_name and field_type_id
+        )
+        resolved[expanded_type_id.lower()] = OpcUaDataTypeSchemaMetadata(
+            enum_strings=metadata.enum_strings,
+            fields=fields,
+        )
+    return resolved
 
 
 async def _resolve_custom_scalar_datatype_schemas(

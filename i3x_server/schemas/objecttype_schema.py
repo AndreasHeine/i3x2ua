@@ -16,7 +16,12 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, cast
 
-from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaObjectTypeInfo, OpcUaObjectTypeMemberInfo
+from i3x_server.domain.ports.opcua import (
+    OpcUaDataTypeSchemaMetadata,
+    OpcUaNamespaceInfo,
+    OpcUaObjectTypeInfo,
+    OpcUaObjectTypeMemberInfo,
+)
 from i3x_server.domain.utils import expanded_node_id
 from i3x_server.schemas import objecttype_annotations, objecttype_registry
 from i3x_server.schemas.objecttype_registry import (
@@ -111,6 +116,7 @@ def build_object_type_schema(
     *,
     include_opcua_fields: bool = True,
     resolved_data_type_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    data_type_schema_metadata: Mapping[str, OpcUaDataTypeSchemaMetadata] | None = None,
 ) -> dict[str, Any]:
     lineage = _lineage(item, object_types_by_node_id)
     registry = objecttype_registry._SchemaRegistry()
@@ -129,6 +135,7 @@ def build_object_type_schema(
             namespace_infos,
             registry,
             resolved_data_type_schemas,
+            data_type_schema_metadata,
         )
         registry.set_definition(definition_key, ancestor_schema)
         all_of.append({"$ref": f"#/$defs/{definition_key}"})
@@ -196,13 +203,20 @@ def _schema_for_single_type(
     namespace_infos: list[OpcUaNamespaceInfo],
     registry: objecttype_registry._SchemaRegistry,
     resolved_data_type_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    data_type_schema_metadata: Mapping[str, OpcUaDataTypeSchemaMetadata] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     properties: dict[str, Any] = {}
     required: list[str] = []
     required_seen: set[str] = set()
 
     for member in _members(item):
-        prop_schema = _schema_for_member(member, namespace_infos, registry, resolved_data_type_schemas)
+        prop_schema = _schema_for_member(
+            member,
+            namespace_infos,
+            registry,
+            resolved_data_type_schemas,
+            data_type_schema_metadata,
+        )
         properties[member.browse_name] = prop_schema
         normalized_rule = (member.modelling_rule or "").strip().lower()
         if normalized_rule in _MANDATORY_RULES and member.browse_name not in required_seen:
@@ -239,6 +253,7 @@ def _schema_for_member(
     namespace_infos: list[OpcUaNamespaceInfo],
     registry: objecttype_registry._SchemaRegistry,
     resolved_data_type_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    data_type_schema_metadata: Mapping[str, OpcUaDataTypeSchemaMetadata] | None = None,
 ) -> dict[str, Any]:
     data_type_id = getattr(member, "data_type", None)
     normalized_data_type_id = (
@@ -276,6 +291,14 @@ def _schema_for_member(
     # Keep "$ref" pure by moving member-level metadata beside an allOf wrapper.
     if "$ref" in schema:
         schema = {"allOf": [schema]}
+
+    if normalized_data_type_id and data_type_schema_metadata:
+        _apply_data_type_schema_metadata(
+            schema,
+            normalized_data_type_id,
+            data_type_schema_metadata,
+            registry.defs,
+        )
 
     if member.modelling_rule:
         schema["x-opcua-modellingRule"] = member.modelling_rule
@@ -321,6 +344,82 @@ def _schema_for_member(
     if member.display_name and member.display_name != member.browse_name:
         schema["title"] = member.display_name
     return schema
+
+
+def _apply_data_type_schema_metadata(
+    schema: dict[str, Any],
+    data_type_id: str,
+    metadata_by_type_id: Mapping[str, OpcUaDataTypeSchemaMetadata],
+    definitions: Mapping[str, Any] | None = None,
+) -> None:
+    """Apply DataType enum labels through a generated schema, including nested structures."""
+    schema_definitions = definitions
+    if schema_definitions is None:
+        candidate_definitions = schema.get("$defs")
+        schema_definitions = candidate_definitions if isinstance(candidate_definitions, Mapping) else {}
+
+    normalized_metadata = {key.lower(): value for key, value in metadata_by_type_id.items()}
+    visited: set[tuple[int, str]] = set()
+
+    def apply(current: Any, current_type_id: str) -> None:
+        if not isinstance(current, dict):
+            return
+        type_key = current_type_id.lower()
+        visit_key = (id(current), type_key)
+        if visit_key in visited:
+            return
+        visited.add(visit_key)
+
+        ref = current.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            definition_name = ref.split("#/$defs/", 1)[1]
+            target = schema_definitions.get(definition_name)
+            if isinstance(target, dict):
+                apply(target, current_type_id)
+
+        for union_key in ("oneOf", "anyOf", "allOf"):
+            union = current.get(union_key)
+            if isinstance(union, list):
+                for branch in union:
+                    if isinstance(branch, dict) and branch.get("type") != "null":
+                        apply(branch, current_type_id)
+
+        if current.get("type") == "array":
+            items = current.get("items")
+            if isinstance(items, dict):
+                apply(items, current_type_id)
+            return
+
+        type_metadata = normalized_metadata.get(type_key)
+        if type_metadata is None:
+            return
+
+        enum_strings = type_metadata.enum_strings
+        if enum_strings:
+            schema_type = current.get("type")
+            nullable = isinstance(schema_type, list) and "null" in schema_type
+            current["type"] = ["integer", "null"] if nullable else "integer"
+            positional_values: list[Any] = list(range(len(enum_strings)))
+            if nullable:
+                positional_values.append(None)
+            existing_enum = current.get("enum")
+            numeric_enum = isinstance(existing_enum, list) and all(
+                type(value) is int or (nullable and value is None) for value in existing_enum
+            )
+            if not numeric_enum:
+                current["enum"] = positional_values
+                current["x-opcua-enumStrings"] = list(enum_strings)
+            elif existing_enum == positional_values or existing_enum == list(range(len(enum_strings))):
+                current.setdefault("x-opcua-enumStrings", list(enum_strings))
+
+        properties = current.get("properties")
+        if isinstance(properties, dict):
+            for field_name, field_type_id in type_metadata.fields:
+                field_schema = properties.get(field_name)
+                if isinstance(field_schema, dict):
+                    apply(field_schema, field_type_id)
+
+    apply(schema, data_type_id)
 
 
 def _schema_for_structured_value(
@@ -619,6 +718,7 @@ def build_data_type_schema(
     namespace_infos: list[OpcUaNamespaceInfo],
     *,
     include_opcua_fields: bool = True,
+    data_type_schema_metadata: Mapping[str, OpcUaDataTypeSchemaMetadata] | None = None,
 ) -> dict[str, Any] | None:
     registry = objecttype_registry._SchemaRegistry()
     schema = _schema_from_data_type(data_type, namespace_infos, registry)
@@ -629,6 +729,9 @@ def build_data_type_schema(
     expanded = objecttype_registry._expand_schema_refs(inlined, registry.defs)
     if isinstance(expanded, Mapping):
         schema_dict = dict(expanded)
+        normalized_data_type = _expanded_if_node_id(_node_id_to_string(data_type), namespace_infos) or data_type
+        if data_type_schema_metadata:
+            _apply_data_type_schema_metadata(schema_dict, normalized_data_type, data_type_schema_metadata)
         if not include_opcua_fields:
             return cast(dict[str, Any], remove_opcua_schema_fields(schema_dict))
         return schema_dict

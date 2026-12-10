@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import fields, is_dataclass
 from datetime import datetime
 from time import perf_counter
@@ -26,6 +27,7 @@ from asyncua.ua.object_ids import ObjectIds
 from i3x_server.domain.ports.opcua import (
     DEFAULT_MAX_NODES_PER_BROWSE,
     DEFAULT_MAX_NODES_PER_READ,
+    OpcUaDataTypeSchemaMetadata,
     OpcUaObjectTypeInfo,
     OpcUaObjectTypeMemberInfo,
     OpcUaOperationalLimits,
@@ -231,6 +233,133 @@ async def resolve_type_definition_hierarchies(
         perf_counter() - started,
     )
     return {type_id: list(hierarchies[type_id]) for type_id in requested_ids}
+
+
+async def resolve_data_type_schema_metadata(
+    client: OpcUaClient,
+    data_type_ids: list[str],
+) -> dict[str, OpcUaDataTypeSchemaMetadata]:
+    """Read enum labels and structured-field DataType IDs for the requested types.
+
+    Structure definitions are followed recursively so enum metadata can be attached to
+    fields nested below a structured DataType. Missing or unsupported OPC UA attributes
+    are treated as absent metadata and do not prevent schema generation.
+    """
+    requested_ids = list(dict.fromkeys(type_id for type_id in data_type_ids if type_id))
+    if not requested_ids:
+        return {}
+
+    try:
+        limits = await client.get_operational_limits()
+    except Exception:
+        logger.debug("OPC UA DataType schema metadata limits unavailable", exc_info=True)
+        limits = OpcUaOperationalLimits(None, None)
+    max_nodes_per_read = max(1, limits.max_nodes_per_read or DEFAULT_MAX_NODES_PER_READ)
+    max_nodes_per_browse = max(1, limits.max_nodes_per_browse or DEFAULT_MAX_NODES_PER_BROWSE)
+
+    metadata_by_id: dict[str, OpcUaDataTypeSchemaMetadata] = {}
+    pending = requested_ids
+    seen: set[str] = set()
+    max_data_type_nodes = 2048
+    while pending and len(seen) < max_data_type_nodes:
+        unique_pending = list(dict.fromkeys(type_id for type_id in pending if type_id not in seen))
+        batch_limit = min(max_nodes_per_read, max_data_type_nodes - len(seen))
+        batch_ids = unique_pending[:batch_limit]
+        pending = unique_pending[batch_limit:]
+        if not batch_ids:
+            break
+        nodes = [client.raw_node(type_id) for type_id in batch_ids]
+        definition_values: Sequence[ua.DataValue | None]
+        try:
+            definition_values = await client.read_attribute_batch_limited(nodes, AttributeIds.DataTypeDefinition)
+        except Exception:
+            logger.debug("OPC UA DataTypeDefinition batch read failed", exc_info=True)
+            definition_values = [None] * len(nodes)
+
+        for type_id, value in zip(batch_ids, definition_values, strict=True):
+            seen.add(type_id)
+            definition = client.extract_attribute_value(value) if value is not None else None
+            if not isinstance(definition, ua.StructureDefinition):
+                continue
+
+            fields: list[tuple[str, str]] = []
+            for field_info in definition.Fields or []:
+                field_name = getattr(field_info, "Name", None)
+                field_data_type = getattr(field_info, "DataType", None)
+                field_data_type_id = field_data_type.to_string() if field_data_type is not None else None
+                if not isinstance(field_name, str) or not field_name or not field_data_type_id:
+                    continue
+                fields.append((field_name, field_data_type_id))
+                if field_data_type_id not in seen:
+                    pending.append(field_data_type_id)
+            if fields:
+                metadata_by_id[type_id] = OpcUaDataTypeSchemaMetadata(fields=tuple(fields))
+
+    if pending:
+        logger.warning(
+            "OPC UA DataType schema metadata traversal reached its node limit node_limit=%d",
+            max_data_type_nodes,
+        )
+
+    enum_property_ids_by_type_id: dict[str, str] = {}
+    candidate_ids = sorted(seen)
+    for node_batch_ids in chunked(candidate_ids, max_nodes_per_browse):
+        nodes = [client.raw_node(type_id) for type_id in node_batch_ids]
+        try:
+            browsed = await client.browse_references_descriptions(
+                nodes,
+                max_nodes_per_browse=max_nodes_per_browse,
+                reference_type_id=ObjectIds.HasProperty,
+                include_subtypes=False,
+            )
+        except Exception:
+            logger.debug("OPC UA DataType property browse failed", exc_info=True)
+            continue
+        for node, references in browsed:
+            type_id = node.nodeid.to_string()
+            for reference in references:
+                qualified_name = getattr(reference, "BrowseName", None)
+                browse_name = getattr(qualified_name, "Name", None)
+                namespace_index = getattr(qualified_name, "NamespaceIndex", None)
+                target_id = getattr(reference, "NodeId", None)
+                property_id = target_id.to_string() if target_id is not None else None
+                if browse_name == "EnumStrings" and namespace_index == 0 and property_id:
+                    enum_property_ids_by_type_id[type_id] = property_id
+                    break
+
+    property_ids = list(dict.fromkeys(enum_property_ids_by_type_id.values()))
+    if property_ids:
+        try:
+            enum_values = await client.read_values(property_ids)
+        except Exception:
+            logger.debug("OPC UA EnumStrings property read failed", exc_info=True)
+            enum_values = []
+        if len(enum_values) == len(property_ids):
+            strings_by_property_id: dict[str, tuple[str, ...]] = {}
+            for property_id, value in zip(property_ids, enum_values, strict=True):
+                if not isinstance(value, (list, tuple)) or not value:
+                    continue
+                strings: list[str] = []
+                for item in value:
+                    text = item if isinstance(item, str) else getattr(item, "Text", None)
+                    if not isinstance(text, str) or not text.strip():
+                        strings = []
+                        break
+                    strings.append(text)
+                if strings:
+                    strings_by_property_id[property_id] = tuple(strings)
+
+            for type_id, property_id in enum_property_ids_by_type_id.items():
+                enum_strings = strings_by_property_id.get(property_id)
+                if enum_strings is None:
+                    continue
+                previous = metadata_by_id.get(type_id, OpcUaDataTypeSchemaMetadata())
+                metadata_by_id[type_id] = OpcUaDataTypeSchemaMetadata(
+                    enum_strings=enum_strings,
+                    fields=previous.fields,
+                )
+
+    return metadata_by_id
 
 
 async def resolve_reference_type_chain(client: OpcUaClient, type_id: str, in_progress: set[str]) -> list[str]:

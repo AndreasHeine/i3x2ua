@@ -338,6 +338,12 @@ DataType entries may use their documented fallback shapes instead of this union.
 - `Number`, `Float`, and `Double` map to JSON Schema `number`.
 - `Integer`, `UInteger`, concrete integer types, and `Enumeration` map to `integer`.
 - `Boolean` maps to `boolean`; `DateTime` maps to `string` with `date-time` format.
+- When a DataType has a readable `EnumStrings` property, its positional entries add
+  the corresponding integer values to the schema's `enum` and are retained as
+  `x-opcua-enumStrings`. This metadata is also applied recursively to enum fields
+  in structured DataTypes using the fields' declared DataType IDs. If the property
+  is unavailable or invalid, the integer schema remains unconstrained. `EnumValues`
+  is not currently used to provide explicit or sparse enumeration values.
 - These scalar rules apply to the datatype value; when used by an array member,
   the scalar schema is placed under `items`.
 

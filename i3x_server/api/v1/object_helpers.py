@@ -20,7 +20,11 @@ from i3x_server.api.v1.contracts import (
     RelatedObjectResult,
     RelationshipType,
 )
-from i3x_server.application.ports.opcua import OpcUaNamespaceInfo, OpcUaObjectTypeInfo
+from i3x_server.application.ports.opcua import (
+    OpcUaDataTypeSchemaMetadata,
+    OpcUaNamespaceInfo,
+    OpcUaObjectTypeInfo,
+)
 from i3x_server.application.services.model_query import _relationship_type_items as _model_relationship_type_items
 from i3x_server.domain.utils import (
     I3X_NAMESPACE_URI,
@@ -524,6 +528,7 @@ def _to_object_type(
     element_ids_by_node_id: dict[str, str],
     element_ids_by_source_type: dict[str, str],
     resolved_data_type_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    data_type_schema_metadata: Mapping[str, OpcUaDataTypeSchemaMetadata] | None = None,
 ) -> ObjectTypeResponse:
     """Object type response: element id, source type, schema, and the instances of the type."""
     namespace_uri = namespace_uri_for_node_id(item.node_id, namespace_infos)
@@ -552,6 +557,7 @@ def _to_object_type(
             element_ids_by_node_id,
             namespace_infos,
             resolved_data_type_schemas=resolved_data_type_schemas,
+            data_type_schema_metadata=data_type_schema_metadata,
         ),
         related={"instances": related_instances} if related_instances else None,
     )

@@ -52,9 +52,10 @@ the server rather than deriving or guessing them.
   as `Pump -> Temperature`. `HasProperty` maps here. `HasComponent` and
   `HasOrderedComponent` map Variable targets to composition; non-Variable
   targets map to hierarchy.
-- **Graph** preserves non-hierarchical links between objects. OPC UA
-  `NonHierarchicalReferences` and their subtypes map here; graph links do not
-  determine object parents.
+- **Graph** preserves links between objects. OPC UA `NonHierarchicalReferences`
+  and their subtypes map here. Event-source links also remain graph relationships;
+  `HasEventSource`, `HasNotifier`, and their resolved subtypes may additionally
+  provide a hierarchy parent when a target has no hierarchy or composition parent.
 
 Reference classification follows the OPC UA reference type's supertype chain.
 If a reference type cannot be classified, it is retained as a graph

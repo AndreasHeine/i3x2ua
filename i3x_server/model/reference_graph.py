@@ -68,6 +68,49 @@ def _hierarchy_relationship_priority(reference_name: str | None) -> int:
     return 99
 
 
+def _is_event_source_reference(
+    reference_type_id: str | None, reference_name: str | None, supertypes: list[str] | None
+) -> bool:
+    """Recognize the standard event-source family without promoting arbitrary graph links."""
+    lineage = [name.lower().strip() for name in supertypes or []]
+    if "nonhierarchicalreferences" in lineage:
+        return False
+    standard_ids = {
+        "i=36",
+        "ns=0;i=36",
+        "nsu=http://opcfoundation.org/UA/;i=36",
+        "i=48",
+        "ns=0;i=48",
+        "nsu=http://opcfoundation.org/UA/;i=48",
+    }
+    if reference_type_id in standard_ids:
+        return True
+    if "hierarchicalreferences" not in lineage:
+        return False
+    # The resolver normally includes the reference's own BrowseName first. A vendor
+    # reference named HasEventSource is not necessarily a subtype of the UA type.
+    if lineage and lineage[0] == (reference_name or "").lower().strip():
+        lineage = lineage[1:]
+    return bool(set(lineage) & {"haseventsource", "hasnotifier"})
+
+
+def _would_create_parent_cycle(
+    child_id: str,
+    parent_id: str,
+    hierarchy_parent_by_id: dict[str, str],
+    composition_parent_by_id: dict[str, str],
+) -> bool:
+    """Follow the same hierarchy-first parent selection used by the mapped nodes."""
+    seen: set[str] = set()
+    current: str | None = parent_id
+    while current is not None:
+        if current == child_id or current in seen:
+            return True
+        seen.add(current)
+        current = hierarchy_parent_by_id.get(current) or composition_parent_by_id.get(current)
+    return False
+
+
 def build_reference_graph(
     *,
     opc_nodes: list[OpcUaNodeInfo],
@@ -96,6 +139,7 @@ def build_reference_graph(
     child_ids_by_source: dict[str, list[str]] = {}
     hierarchy_candidate_parents_by_child: dict[str, list[tuple[int, str, str]]] = {}
     composition_candidate_parents_by_child: dict[str, list[tuple[int, str, str]]] = {}
+    event_source_candidate_parents_by_child: dict[str, set[str]] = {}
     graph_related_by_source: dict[str, list[tuple[str, str, str]]] = {}
     graph_namespaces_by_name: dict[str, set[str]] = {}
     graph_inverse_names_by_name: dict[tuple[str, str], str] = {}
@@ -191,6 +235,12 @@ def build_reference_graph(
                     (_hierarchy_relationship_priority(relationship_name), source_id, relationship_name)
                 )
             else:
+                if relationship_class == "graph" and _is_event_source_reference(
+                    reference_type_id,
+                    reference_browse_name,
+                    reference_supertypes_by_id.get(reference_type_id) if reference_type_id is not None else None,
+                ):
+                    event_source_candidate_parents_by_child.setdefault(child_id, set()).add(source_id)
                 reference_namespace = register_graph_relationship(relationship_name, reference_type_id)
                 if isinstance(reference_inverse_name, str) and reference_inverse_name:
                     graph_inverse_names_by_name.setdefault(
@@ -241,6 +291,23 @@ def build_reference_graph(
         composition_parent_by_id[child_id] = mapped_id_by_source[selected_parent_id]
         composition_children_by_id.setdefault(mapped_id_by_source[selected_parent_id], []).append(child_id)
         parent_id_by_source[child_id] = parent_id_by_source.get(child_id, selected_parent_id)
+
+    # Event routing is not structural ownership. Use it only to place otherwise parentless
+    # nodes, retaining the original graph edges and preferring existing structural parents.
+    for child_id in sorted(event_source_candidate_parents_by_child):
+        if child_id in hierarchy_parent_by_id or child_id in composition_parent_by_id:
+            continue
+        event_sources = sorted(
+            event_source_candidate_parents_by_child[child_id], key=identity_node_id_by_source.__getitem__
+        )
+        for source_id in event_sources:
+            parent_id = mapped_id_by_source[source_id]
+            if _would_create_parent_cycle(child_id, parent_id, hierarchy_parent_by_id, composition_parent_by_id):
+                continue
+            hierarchy_parent_by_id[child_id] = parent_id
+            parent_id_by_source[child_id] = source_id
+            hierarchy_children_by_id[parent_id].append(child_id)
+            break
 
     graph_relationship_ids: dict[tuple[str, str], str] = {}
     graph_relationship_namespace_by_id: dict[str, str] = {}

@@ -84,8 +84,8 @@ _MACHINERY_NAMESPACE_URI = "http://opcfoundation.org/UA/Machinery/"
 #   relationship as HasParent/HasChildren.
 # - composition_references: determine composition edges; the model exposes them as
 #   ComponentOf/HasComponent, separately from the hierarchy edge.
-# - graph_references: preserve relationships as named graph edges instead of folding them
-#   into the tree or composition structure. This includes event/notifier references.
+# - graph_references: preserve relationships as named graph edges. Event/notifier references
+#   also provide a hierarchy-parent fallback for otherwise parentless targets.
 # Matching uses the reference type and its ancestry; tuple order is not significant.
 _GENERIC_PROFILE = SemanticProfile(
     profile_id="generic",

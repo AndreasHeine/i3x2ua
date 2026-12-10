@@ -201,9 +201,22 @@ Current implementation detail:
 
 - profile rules can override the generic hierarchy/composition/graph mapping for
   known namespace patterns
-- graph relationships do not participate in parent selection
 - hierarchy selection remains deterministic and uses priority order
   `Organizes > HasComponent > HasOrderedComponent`
+- `HasEventSource`, `HasNotifier`, and their resolved subtypes remain graph
+  relationships. When a target has neither a hierarchy nor a composition parent,
+  one of these event-source links also supplies a fallback hierarchy parent.
+  The choice is deterministic by expanded source NodeId; cycle-forming candidates
+  are skipped. The original graph relationships and their inverses remain visible.
+- other graph relationships, including `HasCondition`, do not select parents.
+  The fallback is an i3X navigation choice, not a claim that the event source
+  structurally owns the target. Custom subtypes require resolved event-source
+  and hierarchical ancestor BrowseNames; the existing resolver does not retain
+  ancestor namespace identities. An unresolved subtype remains a graph link.
+
+This fallback changes `parentId`, `HasParent`/`HasChildren`, browse paths, and root
+listings for otherwise parentless event-source targets. Existing structural and
+composition parents are never displaced.
 
 `GET /v1/relationshiptypes` lists the mapped relationship vocabulary, not every
 ReferenceType declared by the upstream server. The four built-in relationships

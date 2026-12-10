@@ -251,6 +251,50 @@ async def test_data_type_schema_metadata_expands_nested_field_ids() -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_data_type_schema_metadata_resolution_failure_is_nonfatal(caplog: pytest.LogCaptureFixture) -> None:
+    class Client:
+        async def resolve_data_type_schema_metadata(self, type_ids: list[str]) -> dict[str, Any]:
+            assert type_ids == ["ns=1;i=100"]
+            raise RuntimeError("metadata unavailable")
+
+    infos = [
+        OpcUaNamespaceInfo(uri="http://opcfoundation.org/UA/", display_name="UA"),
+        OpcUaNamespaceInfo(uri="urn:plant", display_name="Plant"),
+    ]
+    result = await objecttype_type_resolution._resolve_data_type_schema_metadata(
+        {"nsu=urn:plant;i=100"}, infos, cast(OpcUaClientProtocol, Client())
+    )
+
+    assert result == {}
+    assert "DataType schema metadata resolution failed" in caplog.text
+    assert "metadata unavailable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_data_type_schema_metadata_ignores_invalid_inputs_and_results() -> None:
+    class Client:
+        async def resolve_data_type_schema_metadata(self, type_ids: list[str]) -> dict[Any, Any]:
+            assert type_ids == ["ns=1;i=100"]
+            return {
+                12: OpcUaDataTypeSchemaMetadata(enum_strings=("ignored",)),
+                "ns=1;i=101": "invalid metadata",
+                "ns=1;i=100": OpcUaDataTypeSchemaMetadata(
+                    fields=(("State", "ns=1;i=102"), ("", "ns=1;i=103"), ("Missing", ""))
+                ),
+            }
+
+    infos = [
+        OpcUaNamespaceInfo(uri="http://opcfoundation.org/UA/", display_name="UA"),
+        OpcUaNamespaceInfo(uri="urn:plant", display_name="Plant"),
+    ]
+    result = await objecttype_type_resolution._resolve_data_type_schema_metadata(
+        {"", "not-a-node-id", "nsu=urn:plant;i=100"}, infos, cast(OpcUaClientProtocol, Client())
+    )
+
+    assert result == {"nsu=urn:plant;i=100": OpcUaDataTypeSchemaMetadata(fields=(("State", "nsu=urn:plant;i=102"),))}
+
+
 @pytest.mark.parametrize(
     ("builtin_node_id", "expected"),
     [

@@ -974,6 +974,75 @@ def test_enum_strings_enrich_structured_datatype_fields_recursively() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        (
+            {"type": ["integer", "null"]},
+            {"type": ["integer", "null"], "enum": [0, 1, None], "x-opcua-enumStrings": ["NORMAL", "FAILURE"]},
+        ),
+        (
+            {"type": "integer", "enum": [0, 1]},
+            {"type": "integer", "enum": [0, 1], "x-opcua-enumStrings": ["NORMAL", "FAILURE"]},
+        ),
+        (
+            {"type": "integer", "enum": [10, 20]},
+            {"type": "integer", "enum": [10, 20]},
+        ),
+    ],
+)
+def test_enum_metadata_preserves_nullable_and_existing_integer_values(
+    original: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    schema = deepcopy(original)
+    objecttype_schema._apply_data_type_schema_metadata(
+        schema,
+        "nsu=urn:plant;i=102",
+        {"nsu=urn:plant;i=102": OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE"))},
+    )
+
+    assert schema == expected
+    validator = Draft202012Validator(schema)
+    for value in expected["enum"]:
+        assert validator.is_valid(value)
+    assert not validator.is_valid(99)
+
+
+def test_enum_metadata_follows_union_and_recursive_references() -> None:
+    root_id = "nsu=urn:plant;i=100"
+    enum_id = "nsu=urn:plant;i=101"
+    schema: dict[str, Any] = {
+        "$ref": "#/$defs/Node",
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {
+                    "Next": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/Node"}]},
+                    "State": {"oneOf": [{"type": "null"}, {"type": "integer"}]},
+                },
+            }
+        },
+    }
+    objecttype_schema._apply_data_type_schema_metadata(
+        schema,
+        root_id,
+        {
+            root_id: OpcUaDataTypeSchemaMetadata(fields=(("Next", root_id), ("State", enum_id))),
+            enum_id: OpcUaDataTypeSchemaMetadata(enum_strings=("NORMAL", "FAILURE")),
+        },
+    )
+
+    state = schema["$defs"]["Node"]["properties"]["State"]
+    assert state["oneOf"] == [
+        {"type": "null"},
+        {"type": "integer", "enum": [0, 1], "x-opcua-enumStrings": ["NORMAL", "FAILURE"]},
+    ]
+    validator = Draft202012Validator(schema)
+    assert validator.is_valid({"State": 1, "Next": {"State": None, "Next": None}})
+    assert not validator.is_valid({"State": 2})
+    assert not validator.is_valid({"Next": {"State": 2}})
+
+
 def test_structured_datatype_schema_applies_enum_strings_to_declared_field(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

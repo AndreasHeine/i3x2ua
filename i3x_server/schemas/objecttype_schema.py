@@ -395,7 +395,12 @@ def _apply_data_type_schema_metadata(
             return
 
         enum_strings = type_metadata.enum_strings
-        if enum_strings:
+        # A union wrapper must not become an integer itself: that would reject its null branch.
+        # Its non-null branches were enriched above instead.
+        has_alternative_branches = any(
+            isinstance(current.get(key), list) and current[key] for key in ("oneOf", "anyOf")
+        )
+        if enum_strings and not has_alternative_branches:
             schema_type = current.get("type")
             nullable = isinstance(schema_type, list) and "null" in schema_type
             current["type"] = ["integer", "null"] if nullable else "integer"

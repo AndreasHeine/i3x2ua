@@ -765,8 +765,12 @@ class OpcUaClient:
     # Subscription passthroughs
     # ------------------------------------------------------------------
 
-    async def create_model_change_subscription(self, notify: Callable[[], Awaitable[None]]) -> OpcUaSubscriptionHandle:
-        return await model_events.create_model_change_subscription(self, notify)
+    async def create_model_change_subscription(
+        self,
+        notify: Callable[[], Awaitable[None]],
+        subscription_lost: Callable[[], Awaitable[None]],
+    ) -> OpcUaSubscriptionHandle:
+        return await model_events.create_model_change_subscription(self, notify, subscription_lost)
 
     def model_change_subscription_alive(self, subscription: OpcUaSubscriptionHandle) -> bool:
         return model_events.model_change_subscription_alive(subscription)

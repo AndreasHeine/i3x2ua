@@ -434,8 +434,8 @@ class FakeOpcUaClient:
     async def invalidate_model_metadata(self) -> None:
         return None
 
-    async def create_model_change_subscription(self, notify: Any) -> Any:
-        return SimpleNamespace(notify=notify)
+    async def create_model_change_subscription(self, notify: Any, subscription_lost: Any) -> Any:
+        return SimpleNamespace(notify=notify, subscription_lost=subscription_lost)
 
     def model_change_subscription_alive(self, subscription: Any) -> bool:
         return subscription not in self.deleted_subscriptions

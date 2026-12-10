@@ -17,8 +17,13 @@ if TYPE_CHECKING:
 
 
 class _ModelEventHandler:
-    def __init__(self, notify: Callable[[], Awaitable[None]]) -> None:
+    def __init__(
+        self,
+        notify: Callable[[], Awaitable[None]],
+        subscription_lost: Callable[[], Awaitable[None]],
+    ) -> None:
         self._notify = notify
+        self._subscription_lost = subscription_lost
 
     async def event_notification(self, event: Any) -> None:
         # The server-side filter selects relevant types, including subtypes. An overflow or
@@ -26,37 +31,36 @@ class _ModelEventHandler:
         await self._notify()
 
     async def status_change_notification(self, status: Any) -> None:
-        # A subscription status change can indicate that events were missed.
+        # A bad subscription status means the local asyncua object may still look alive
+        # even though the server stopped delivering events. Request explicit recreation.
+        status_code = getattr(status, "Status", None)
+        is_good = getattr(status_code, "is_good", None)
+        if not callable(is_good) or not is_good():
+            await self._subscription_lost()
         await self._notify()
 
 
 def _event_filter() -> ua.EventFilter:
-    select = []
-    for name in ("EventType", "SourceNode"):
-        select.append(
-            ua.SimpleAttributeOperand(
-                TypeDefinitionId=ua.NodeId(ua.Int32(ObjectIds.BaseEventType)),
-                BrowsePath=[ua.QualifiedName(name, 0)],
-                AttributeId=AttributeIds.Value,
-            )
+    # The handler treats every matching notification as an invalidation, so only
+    # the mandatory EventType field is needed; minimizing clauses helps constrained servers.
+    select = [
+        ua.SimpleAttributeOperand(
+            TypeDefinitionId=ua.NodeId(ua.Int32(ObjectIds.BaseEventType)),
+            BrowsePath=[ua.QualifiedName("EventType", 0)],
+            AttributeId=AttributeIds.Value,
         )
-    # The additional General clause is redundant on compliant servers, but supports
-    # servers whose OfType implementation mistakenly matches only the exact type.
+    ]
+    # GeneralModelChangeEventType is a subtype of BaseModelChangeEventType, so the
+    # standard OfType operator includes it and any vendor-defined subtypes. Keeping
+    # the filter to three elements also accommodates servers with smaller where-clause
+    # limits than the exact-type workaround this replaced.
     elements = [
         ua.ContentFilterElement(
             FilterOperator=ua.FilterOperator.Or,
             FilterOperands=[ua.ElementOperand(Index=1), ua.ElementOperand(Index=2)],
-        ),
-        ua.ContentFilterElement(
-            FilterOperator=ua.FilterOperator.Or,
-            FilterOperands=[ua.ElementOperand(Index=3), ua.ElementOperand(Index=4)],
-        ),
+        )
     ]
-    for event_type in (
-        ObjectIds.BaseModelChangeEventType,
-        ObjectIds.GeneralModelChangeEventType,
-        ObjectIds.SemanticChangeEventType,
-    ):
+    for event_type in (ObjectIds.BaseModelChangeEventType, ObjectIds.SemanticChangeEventType):
         elements.append(
             ua.ContentFilterElement(
                 FilterOperator=ua.FilterOperator.OfType,
@@ -69,9 +73,11 @@ def _event_filter() -> ua.EventFilter:
 
 
 async def create_model_change_subscription(
-    client: OpcUaClient, notify: Callable[[], Awaitable[None]]
+    client: OpcUaClient,
+    notify: Callable[[], Awaitable[None]],
+    subscription_lost: Callable[[], Awaitable[None]],
 ) -> OpcUaSubscriptionHandle:
-    subscription = await client.raw_client.create_subscription(1000, _ModelEventHandler(notify))
+    subscription = await client.raw_client.create_subscription(1000, _ModelEventHandler(notify, subscription_lost))
     try:
         await subscription.subscribe_events(sourcenode=ObjectIds.Server, evfilter=_event_filter(), queuesize=100)
     except BaseException:

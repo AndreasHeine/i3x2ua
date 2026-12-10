@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from asyncua import ua
 from asyncua.ua.object_ids import ObjectIds
+from asyncua.ua.status_codes import StatusCodes
 
 from i3x_server.infrastructure.opcua.client import OpcUaClient
 
@@ -27,13 +28,16 @@ async def test_event_monitor_uses_server_and_subtype_filters() -> None:
     subscription = FakeSubscription()
     client.raw_client.create_subscription = AsyncMock(return_value=subscription)  # type: ignore[method-assign]
     notify = AsyncMock()
-    handle = await client.create_model_change_subscription(notify)
+    subscription_lost = AsyncMock()
+    handle = await client.create_model_change_subscription(notify, subscription_lost)
     assert handle is subscription
     call = subscription.subscribe_events.await_args
     assert call is not None
     args = call.kwargs
     assert args["sourcenode"] == ObjectIds.Server
     filter_ = args["evfilter"]
+    assert len(filter_.SelectClauses) == 1
+    assert filter_.SelectClauses[0].BrowsePath[0].Name == "EventType"
     elements = filter_.WhereClause.Elements
     ids = {
         element.FilterOperands[0].Value.Value.Identifier
@@ -42,15 +46,25 @@ async def test_event_monitor_uses_server_and_subtype_filters() -> None:
     }
     assert ids == {
         ObjectIds.BaseModelChangeEventType,
-        ObjectIds.GeneralModelChangeEventType,
         ObjectIds.SemanticChangeEventType,
     }
+    assert len(elements) == 3
+    assert sum(len(element.FilterOperands) for element in elements) == 4
     assert args["queuesize"] > 1
     create_call = client.raw_client.create_subscription.await_args
     assert create_call is not None
     bridge = create_call.args[1]
     await bridge.event_notification(object())
-    notify.assert_awaited_once()
+    await bridge.status_change_notification(
+        ua.StatusChangeNotification(Status=ua.StatusCode(ua.UInt32(StatusCodes.BadSubscriptionIdInvalid)))
+    )
+    assert notify.await_count == 2
+    subscription_lost.assert_awaited_once()
+    await bridge.status_change_notification(
+        ua.StatusChangeNotification(Status=ua.StatusCode(ua.UInt32(StatusCodes.Good)))
+    )
+    assert notify.await_count == 3
+    subscription_lost.assert_awaited_once()
 
 
 async def test_event_monitor_cleans_up_if_monitored_item_fails() -> None:
@@ -59,7 +73,7 @@ async def test_event_monitor_cleans_up_if_monitored_item_fails() -> None:
     subscription.subscribe_events.side_effect = RuntimeError("unsupported")
     client.raw_client.create_subscription = AsyncMock(return_value=subscription)  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="unsupported"):
-        await client.create_model_change_subscription(AsyncMock())
+        await client.create_model_change_subscription(AsyncMock(), AsyncMock())
     subscription.delete.assert_awaited_once()
 
 
@@ -98,14 +112,14 @@ async def test_invalidation_discards_finished_coalesced_metadata_load() -> None:
     assert "namespace_infos" not in client.metadata_load_tasks
 
 
-async def test_real_server_delivers_general_and_semantic_events(unused_tcp_port: int) -> None:
+async def test_real_server_delivers_base_model_and_semantic_events(unused_tcp_port: int) -> None:
     from asyncua.server.server import Server
 
     server = Server()
     await server.init()
     endpoint = f"opc.tcp://127.0.0.1:{unused_tcp_port}/model-events/"
     server.set_endpoint(endpoint)
-    general = await server.get_event_generator(ObjectIds.GeneralModelChangeEventType)
+    base_model = await server.get_event_generator(ObjectIds.BaseModelChangeEventType)
     semantic = await server.get_event_generator(ObjectIds.SemanticChangeEventType)
     unrelated = await server.get_event_generator(ObjectIds.SystemEventType)
     async with server:
@@ -113,9 +127,9 @@ async def test_real_server_delivers_general_and_semantic_events(unused_tcp_port:
         await client.connect()
         notify = AsyncMock()
         try:
-            subscription = await client.create_model_change_subscription(notify)
+            subscription = await client.create_model_change_subscription(notify, AsyncMock())
             assert client.model_change_subscription_alive(subscription)
-            await general.trigger()
+            await base_model.trigger()
             async with asyncio.timeout(4):
                 while notify.await_count < 1:  # noqa: ASYNC110 - observes an AsyncMock
                     await asyncio.sleep(0.01)
@@ -147,7 +161,9 @@ async def test_real_model_change_rebuilds_dynamic_nodes(unused_tcp_port: int, mo
     server.set_endpoint(endpoint)
     namespace = ua.Int16(await server.register_namespace("urn:model-events"))
     machine = await server.nodes.objects.add_object(ua.NodeId(ua.String("machine"), namespace), "Machine")
-    general = await server.get_event_generator(ObjectIds.GeneralModelChangeEventType)
+    # asyncua's test-server filter evaluator treats OfType as exact-type equality;
+    # standards-compliant servers match this Base event filter for General subtypes.
+    base_model = await server.get_event_generator(ObjectIds.BaseModelChangeEventType)
     async with server:
         client = OpcUaClient(endpoint, browse_roots=["nsu=urn:model-events;s=machine"])
         await client.connect()
@@ -163,7 +179,9 @@ async def test_real_model_change_rebuilds_dynamic_nodes(unused_tcp_port: int, mo
             initial = await build_model(app, force=True)
             assert all(node.source_node_id != f"ns={namespace};s=result" for node in initial.nodes_by_id.values())
             await machine.add_object(ua.NodeId(ua.String("result"), namespace), "Result")
-            await general.trigger()
+            # Use the base event because asyncua's test server does not implement OfType
+            # subtype matching; compliant servers match GeneralModelChange here too.
+            await base_model.trigger()
             async with asyncio.timeout(10):
                 while not any(  # noqa: ASYNC110 - observes the published model
                     node.source_node_id == f"ns={namespace};s=result"

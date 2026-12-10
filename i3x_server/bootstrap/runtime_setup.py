@@ -365,7 +365,10 @@ async def _start_model_change_monitor(app: FastAPI, state: GatewayState, runtime
     if not runtime.model_change_event_refresh_enabled or state.model_change_monitor is not None:
         return
     if runtime.model_refresh_interval_seconds <= 0:
-        logger.warning("Model change event refresh enabled without periodic fallback (refresh interval is zero)")
+        logger.warning(
+            "Model change event refresh enabled with I3X_MODEL_REFRESH_INTERVAL_SECONDS=0; "
+            "if the server does not support or stops delivering events, there is no automatic fallback"
+        )
     coordinator = ModelChangeRefreshCoordinator(
         lambda: _run_event_model_refresh(app), debounce_seconds=runtime.model_change_debounce_seconds
     )

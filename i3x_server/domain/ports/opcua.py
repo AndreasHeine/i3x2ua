@@ -341,7 +341,9 @@ class OpcUaClientProtocol(Protocol):
     async def call_method(self, object_node_id: str, method_node_id: str, args: list[Any]) -> Any: ...
 
     async def create_model_change_subscription(
-        self, notify: Callable[[], Awaitable[None]]
+        self,
+        notify: Callable[[], Awaitable[None]],
+        subscription_lost: Callable[[], Awaitable[None]],
     ) -> OpcUaSubscriptionHandle: ...
 
     def model_change_subscription_alive(self, subscription: OpcUaSubscriptionHandle) -> bool: ...

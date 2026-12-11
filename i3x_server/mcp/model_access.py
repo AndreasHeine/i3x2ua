@@ -86,7 +86,11 @@ MCP_MODEL_ACCESS_SCHEMAS = {
     "getChildren": _schema(
         {
             "elementId": _ID,
-            "plane": {"type": "string", "enum": ["hierarchy", "composition", "graph"], "default": "hierarchy"},
+            "plane": {
+                "type": "string",
+                "enum": ["hierarchy", "composition", "opcuaGraph"],
+                "default": "hierarchy",
+            },
             **_PAGE,
         },
         ["elementId"],
@@ -145,10 +149,18 @@ def _index(model: BuildResult) -> _ModelAccessIndex:
             parent: _sorted_ids(model, (child for child in children if child in model.nodes_by_id))
             for parent, children in children_by_id.items()
         }
-    index.children_by_plane["graph"] = {
-        parent: _sorted_ids(model, (target for _, target in edges if target in model.nodes_by_id))
-        for parent, edges in model.graph_related_by_id.items()
+    graph_children = {
+        parent: _sorted_ids(
+            model,
+            (
+                target_id
+                for _relationship_id, target_id in model.graph_related_by_id.get(parent, [])
+                if target_id in model.nodes_by_id
+            ),
+        )
+        for parent in model.nodes_by_id
     }
+    index.children_by_plane["opcuaGraph"] = graph_children
     model._model_access_index_cache = index
     return index
 

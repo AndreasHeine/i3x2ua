@@ -8,7 +8,7 @@ from asyncua import ua
 from asyncua.ua.attribute_ids import AttributeIds
 from asyncua.ua.object_ids import ObjectIds
 
-from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaOperationalLimits
+from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaOperationalLimits, OpcUaReferenceTypeInfo
 from i3x_server.infrastructure.opcua import reference_types
 
 
@@ -144,3 +144,119 @@ async def test_load_reference_types_discovers_catalog_metadata_and_supertype_lin
     assert by_name["CustomSignal"].is_abstract is False
     assert by_name["CustomSignal"].supertype_browse_names == ("NonHierarchicalReferences", "References")
     assert by_name["Organizes"].supertype_browse_names == ("HierarchicalReferences", "References")
+
+
+@pytest.mark.asyncio
+async def test_load_reference_types_uses_fresh_cache_without_browsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _ReferenceTypeClient()
+    client.endpoint = "opc.tcp://localhost:4840"  # type: ignore[attr-defined]
+    cached = [
+        OpcUaReferenceTypeInfo(
+            node_id="i=35",
+            browse_name="Organizes",
+            display_name="Organizes",
+            namespace_uri="http://opcfoundation.org/UA/",
+            inverse_name="OrganizedBy",
+            is_abstract=False,
+        )
+    ]
+    client.reference_type_cache = (123.0, cached)
+    monkeypatch.setattr(client, "is_metadata_cache_entry_fresh", lambda cached_at: cached_at == 123.0)
+
+    assert await reference_types.load_reference_types(cast(Any, client)) is cached
+
+
+@pytest.mark.asyncio
+async def test_load_reference_types_skips_invalid_browse_results_and_incomplete_attributes() -> None:
+    class FilteredClient(_ReferenceTypeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            malformed_name = self._description("ns=2;i=100", "Ignored")
+            malformed_name.BrowseName = None
+            self.nodes["ns=2;i=101"] = _Node("ns=2;i=101")
+            non_reference = self._description("ns=0;i=35", "NotAReferenceType")
+            non_reference.NodeClass = ua.NodeClass.Object
+            already_seen = self._description("i=91", "VisitedRoot")
+            valid_name = self._description("ns=2;i=101", "ValidButIncomplete")
+            self.children = {"i=91": [non_reference, malformed_name, already_seen, valid_name]}
+
+        async def read_attribute_pairs(
+            self,
+            node_attributes: list[tuple[_Node, AttributeIds]],
+            *,
+            batch_size: int,
+        ) -> list[Any]:
+            del node_attributes, batch_size
+            return [ua.LocalizedText(Text="unused")]
+
+    client = FilteredClient()
+
+    assert await reference_types.load_reference_types(cast(Any, client)) == []
+
+
+@pytest.mark.asyncio
+async def test_load_reference_types_falls_back_for_display_name_and_normalizes_attributes() -> None:
+    class AttributeClient(_ReferenceTypeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            description = self._description("ns=2;i=100", "CustomSignal")
+            description.DisplayName = ua.LocalizedText(Text="")
+            self.children = {"i=91": [description]}
+            self.attributes[("ns=2;i=100", AttributeIds.InverseName)] = "SignalOf"
+            self.attributes[("ns=2;i=100", AttributeIds.IsAbstract)] = "not-a-boolean"
+
+    types = await reference_types.load_reference_types(cast(Any, AttributeClient()))
+
+    assert len(types) == 1
+    assert types[0].display_name == "CustomSignal"
+    assert types[0].inverse_name == "SignalOf"
+    assert types[0].is_abstract is None
+
+
+@pytest.mark.asyncio
+async def test_load_reference_types_enforces_catalog_limit_and_avoids_stale_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _ReferenceTypeClient()
+    monkeypatch.setattr(reference_types, "get_settings", lambda: SimpleNamespace(opcua_browse_tree_max_nodes=0))
+    with pytest.raises(ValueError, match="ReferenceTypes exceed the 0-node limit"):
+        await reference_types.load_reference_types(cast(Any, client))
+
+    monkeypatch.setattr(reference_types, "get_settings", lambda: SimpleNamespace(opcua_browse_tree_max_nodes=100))
+
+    class MutatingClient(_ReferenceTypeClient):
+        async def browse_references_descriptions(self, *args: Any, **kwargs: Any) -> list[tuple[_Node, list[Any]]]:
+            result = await super().browse_references_descriptions(*args, **kwargs)
+            self.model_metadata_generation += 1
+            return result
+
+    mutating_client = MutatingClient()
+    await reference_types.load_reference_types(cast(Any, mutating_client))
+    assert mutating_client.reference_type_cache is None
+
+
+@pytest.mark.asyncio
+async def test_load_reference_types_rebuilds_stale_cache() -> None:
+    client = _ReferenceTypeClient()
+    cached = [
+        OpcUaReferenceTypeInfo(
+            node_id="i=999",
+            browse_name="Stale",
+            display_name="Stale",
+            namespace_uri="urn:stale",
+            inverse_name=None,
+            is_abstract=None,
+        )
+    ]
+    client.reference_type_cache = (123.0, cached)
+
+    result = await reference_types.load_reference_types(cast(Any, client))
+
+    assert result is not cached
+    assert {item.browse_name for item in result} == {
+        "References",
+        "NonHierarchicalReferences",
+        "HierarchicalReferences",
+        "CustomSignal",
+        "Organizes",
+    }

@@ -37,6 +37,32 @@ class _McpToolIndex:
     incoming_by_id: dict[str, tuple[tuple[str, str, str], ...]] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class OpcUaGraphEdge:
+    """One canonical forward OPC UA reference edge with raw and expanded identities."""
+
+    edge_id: str
+    source_node_id: str
+    target_node_id: str
+    reference_type_id: str
+    reference_browse_name: str
+    reference_type_namespace_uri: str | None
+    expanded_source_node_id: str
+    expanded_target_node_id: str
+    expanded_reference_type_id: str
+    inverse_reference_browse_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class I3xSemanticDecision:
+    source_edge_id: str
+    plane: str
+    relationship_id: str
+    status: str
+    mapping_rule_id: str | None = None
+    diagnostic: str | None = None
+
+
 @dataclass(slots=True)
 class BuildResult:
     nodes_by_id: dict[str, ModelNode]
@@ -51,16 +77,20 @@ class BuildResult:
     hierarchy_children_by_id: dict[str, list[str]] = field(default_factory=dict)
     composition_children_by_id: dict[str, list[str]] = field(default_factory=dict)
     graph_related_by_id: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
-    relationships_by_id: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     hierarchy_parent_by_id: dict[str, str] = field(default_factory=dict)
     composition_parent_by_id: dict[str, str] = field(default_factory=dict)
     graph_relationship_names: set[str] = field(default_factory=set)
     graph_relationship_namespace_by_id: dict[str, str] = field(default_factory=dict)
     graph_relationship_display_name_by_id: dict[str, str] = field(default_factory=dict)
-    # Reverse relationship for each graph relationship, taken from the address space when the
-    # source models the inverse itself (natural names such as `MonitoredBy`); synthesised
-    # `inverseOf_<name>` only when the address space defines none (spec IMPLEMENTATION_GUIDE.md:397).
+    graph_relationship_browse_name_by_id: dict[str, str] = field(default_factory=dict)
+    # Reverse relationship IDs use a declared reciprocal ReferenceType when available, otherwise
+    # a stable synthetic inverse RelationshipType is registered for the canonical forward ID.
     graph_relationship_inverse_by_id: dict[str, str] = field(default_factory=dict)
+    graph_relationship_inverse_name_by_id: dict[str, str | None] = field(default_factory=dict)
+    opcua_graph_edges: tuple[OpcUaGraphEdge, ...] = field(default_factory=tuple)
+    i3x_semantic_decisions: tuple[I3xSemanticDecision, ...] = field(default_factory=tuple)
+    i3x_hierarchy_relationships: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    i3x_composition_relationships: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     semantic_role_by_id: dict[str, str] = field(default_factory=dict)
     mapping_confidence_by_id: dict[str, str] = field(default_factory=dict)
     parent_id_by_id: dict[str, str | None] = field(default_factory=dict)
@@ -81,9 +111,6 @@ class BuildResult:
     # Derived MCP tool lookup tables (search fields + relationship adjacency), rebuilt only
     # when the model revision changes; dataclasses.replace() resets it.
     _mcp_tool_index_cache: _McpToolIndex | None = field(default=None, init=False, repr=False, compare=False)
-    _reverse_parent_index_cache: tuple[tuple[str, int, int], dict[str, str]] | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
     # Response for /model/metrics, computed once per snapshot; dataclasses.replace() resets it.
     _model_metrics_cache: Any = field(default=None, init=False, repr=False, compare=False)
     # Element-id lookup indexes (query -> element id), derived once per model revision and warmed

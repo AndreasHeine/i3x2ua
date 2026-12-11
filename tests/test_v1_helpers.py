@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import gc
 import json
 import threading
-import weakref
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, cast
@@ -45,7 +43,7 @@ from i3x_server.infrastructure.opcua.client import (
 from i3x_server.model.revision import model_revision
 from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.opcua_value import normalize_timestamp, severity_quality
-from i3x_server.schemas.state import BuildResult
+from i3x_server.schemas.state import BuildResult, OpcUaGraphEdge
 from tests.conftest import CountingNodeMap, data_value_dto
 
 
@@ -86,6 +84,54 @@ def test_object_instance_metadata_uses_node_description_or_fallback() -> None:
     metadata = object_helpers._build_object_instance_metadata(model, node, None, "nsu=urn:example;s=Root")
     assert metadata is not None
     assert metadata.description == "Derived from model node Root"
+
+    model.composition_parent_by_id = None  # type: ignore[assignment]
+    metadata = object_helpers._build_object_instance_metadata(model, node, None, "nsu=urn:example;s=Root")
+    assert metadata is not None
+    assert metadata.compositionParentId is None
+
+
+def test_object_helper_relationship_projections_and_type_resolution() -> None:
+    model = _sample_model()
+    root = model.nodes_by_id["asset-root"]
+    namespace_infos = [OpcUaNamespaceInfo(uri="urn:example", display_name="Example")]
+    model.i3x_hierarchy_relationships = {"HasChildren": {"asset-root": ["asset-child"]}}
+    model.i3x_composition_relationships = {"HasComponent": {"asset-root": ["prop-a", "asset-child"]}}
+
+    assert object_helpers._is_opcua_node_id("nsu=urn:example;i=1") is True
+    assert object_helpers._is_opcua_node_id("NS=2;I=1") is True
+    assert object_helpers._is_opcua_node_id("not-an-id") is False
+    assert object_helpers._to_namespace(namespace_infos[0]).model_dump() == {
+        "uri": "urn:example",
+        "displayName": "Example",
+    }
+    assert object_helpers._hierarchy_children_for_node(model, root) == ["asset-child"]
+    assert object_helpers._composition_children_for_node(model, root) == ["prop-a", "asset-child"]
+    assert object_helpers._parent_id_for_node(model, "asset-child") == "asset-root"
+    assert object_helpers._relationships_for_node(model, root) == {
+        "HasChildren": ["asset-child"],
+        "HasComponent": ["prop-a", "asset-child"],
+    }
+
+    assert object_helpers._relationship_type_for_name("HasChildren", root).reverseOf == "HasParent"
+    assert object_helpers._relationship_type_for_name("HasParent", root).reverseOf == "HasChildren"
+    assert object_helpers._relationship_type_for_name("HasComponent", root).reverseOf == "ComponentOf"
+    assert object_helpers._relationship_type_for_name("ComponentOf", root).reverseOf == "HasComponent"
+    assert object_helpers._relationship_type_for_name("Unknown", root).namespaceUri == "https://cesmii.org/i3x"
+
+    model.graph_relationship_namespace_by_id["ConnectedTo"] = "urn:example"
+    model.graph_relationship_display_name_by_id["ConnectedTo"] = "Connected To"
+    model.graph_relationship_browse_name_by_id["ConnectedTo"] = "ConnectedTo"
+    model.graph_relationship_inverse_by_id["ConnectedTo"] = "ConnectedFrom"
+    graph_type = object_helpers._relationship_type_for_name("ConnectedTo", root, model)
+    assert (graph_type.displayName, graph_type.reverseOf) == ("Connected To", "ConnectedFrom")
+
+    assert object_helpers._resolve_type_namespace_uri("ns=1;i=11", "nsu=urn:example;s=Root", namespace_infos) == (
+        "urn:example"
+    )
+    assert object_helpers._resolve_type_namespace_uri("unqualified", "nsu=urn:example;s=Root", namespace_infos) == (
+        "urn:example"
+    )
 
 
 def _sample_model() -> BuildResult:
@@ -609,8 +655,113 @@ def test_find_node_and_parent_helpers() -> None:
     assert object_helpers._find_model_node(model, "Temperature") is not None
     assert object_helpers._find_model_node(model, "ns=1;i=11") is not None
     assert object_helpers._find_model_node(model, "missing") is None
-    assert object_helpers._parent_id_for_node(model, "prop-b") == "asset-child"
+    assert object_helpers._parent_id_for_node(model, "prop-b") is None
     assert object_helpers._parent_id_for_node(model, "asset-root") is None
+
+
+def test_related_objects_filter_relationship_planes_and_unresolved_source_edges() -> None:
+    model = _sample_model()
+    root = model.nodes_by_id["asset-root"]
+    relationship_id = "nsu=urn:graph;i=2"
+    model.graph_relationship_names = {relationship_id, "Unregistered"}
+    model.graph_relationship_namespace_by_id = {relationship_id: "urn:graph"}
+    model.graph_relationship_display_name_by_id = {relationship_id: "Connected To"}
+    model.graph_relationship_browse_name_by_id = {relationship_id: "ConnectedTo"}
+    model.graph_relationship_inverse_by_id = {relationship_id: "nsu=urn:graph;i=3"}
+    model.graph_related_by_id["asset-root"] = [
+        (relationship_id, "asset-child"),
+        ("Unregistered", "missing-node"),
+    ]
+    model.i3x_hierarchy_relationships = {"HasChildren": {"asset-root": ["asset-child"]}}
+    model.i3x_composition_relationships = {"HasComponent": {"asset-root": ["prop-a", "asset-child"]}}
+    model.element_id_by_expanded_node_id = {"nsu=urn:graph;s=root": "asset-root"}
+    model.opcua_graph_edges = (
+        OpcUaGraphEdge(
+            edge_id="forward",
+            source_node_id="ns=1;s=root",
+            target_node_id="ns=1;s=missing",
+            reference_type_id="ns=1;i=2",
+            reference_browse_name="ConnectedTo",
+            reference_type_namespace_uri="urn:graph",
+            expanded_source_node_id="nsu=urn:graph;s=root",
+            expanded_target_node_id="nsu=urn:graph;s=missing",
+            expanded_reference_type_id="nsu=urn:graph;i=2",
+        ),
+        OpcUaGraphEdge(
+            edge_id="reverse-known",
+            source_node_id="ns=1;s=known",
+            target_node_id="ns=1;s=root",
+            reference_type_id="ns=1;i=4",
+            reference_browse_name="Other",
+            reference_type_namespace_uri="urn:graph",
+            expanded_source_node_id="nsu=urn:graph;s=known",
+            expanded_target_node_id="nsu=urn:graph;s=root",
+            expanded_reference_type_id="nsu=urn:graph;i=4",
+        ),
+        OpcUaGraphEdge(
+            edge_id="unrelated",
+            source_node_id="ns=1;s=other",
+            target_node_id="ns=1;s=elsewhere",
+            reference_type_id="ns=1;i=2",
+            reference_browse_name="ConnectedTo",
+            reference_type_namespace_uri="urn:graph",
+            expanded_source_node_id="nsu=urn:graph;s=other",
+            expanded_target_node_id="nsu=urn:graph;s=elsewhere",
+            expanded_reference_type_id="nsu=urn:graph;i=2",
+        ),
+    )
+    model.element_id_by_expanded_node_id["nsu=urn:graph;s=known"] = "asset-child"
+    model.graph_relationship_inverse_by_id["nsu=urn:graph;i=4"] = "nsu=urn:graph;i=3"
+
+    related = object_helpers._build_related_objects_for_node(
+        model,
+        root,
+        relationship_type_filter=None,
+        include_metadata=False,
+        namespace_infos=[],
+        object_type_element_ids_by_node_id={},
+        object_type_element_ids_by_source_type={},
+    )
+    assert {item.sourceRelationship for item in related} == {"HasChildren", "HasComponent", relationship_id}
+
+    graph_only = object_helpers._build_related_objects_for_node(
+        model,
+        root,
+        relationship_type_filter=relationship_id,
+        include_metadata=False,
+        namespace_infos=[],
+        object_type_element_ids_by_node_id={},
+        object_type_element_ids_by_source_type={},
+        relationship_plane_filter="opcuaGraph",
+        include_unresolved=True,
+    )
+    assert len(graph_only) == 2
+    assert all(item.relationshipPlane == "opcuaGraph" for item in graph_only)
+    assert {item.targetNodeId for item in graph_only if item.object is None} == {"ns=1;s=missing"}
+
+    hierarchy = object_helpers._build_related_objects_for_node(
+        model,
+        root,
+        relationship_type_filter=None,
+        include_metadata=False,
+        namespace_infos=[],
+        object_type_element_ids_by_node_id={},
+        object_type_element_ids_by_source_type={},
+        relationship_plane_filter="hierarchy",
+    )
+    assert {item.sourceRelationship for item in hierarchy} == {"HasChildren"}
+
+    composition = object_helpers._build_related_objects_for_node(
+        model,
+        root,
+        relationship_type_filter=None,
+        include_metadata=False,
+        namespace_infos=[],
+        object_type_element_ids_by_node_id={},
+        object_type_element_ids_by_source_type={},
+        relationship_plane_filter="composition",
+    )
+    assert {item.sourceRelationship for item in composition} == {"HasComponent"}
 
 
 def test_collect_value_component_nodes_respects_depth() -> None:
@@ -1261,76 +1412,11 @@ async def test_object_type_context_revision_hashed_once_per_cache_miss(
     assert hashes == 1
 
 
-def test_parent_id_for_node_uses_reverse_index_with_original_precedence() -> None:
-    from i3x_server.api.v1 import object_helpers
-
-    def _model(children_by_id: dict[str, list[str]]) -> BuildResult:
-        return BuildResult(
-            nodes_by_id={},
-            root_ids=["root"],
-            children_by_id=children_by_id,
-            instances_by_type_id={},
-            property_to_node={},
-            action_to_method={},
-            hierarchy_children_by_id={"h-parent": ["shared"], "h-other": ["shared", "only-h"]},
-        )
-
-    model = _model({"c-parent": ["shared", "only-c"], "c-other": ["only-c"]})
-    assert object_helpers._parent_id_for_node(model, "shared") == "h-parent"
-    assert object_helpers._parent_id_for_node(model, "only-h") == "h-other"
-    assert object_helpers._parent_id_for_node(model, "only-c") == "c-parent"
-    assert object_helpers._parent_id_for_node(model, "root") is None
-    assert object_helpers._parent_id_for_node(model, "missing") is None
-
-    replaced = _model({"c-new": ["only-c"]})
-    assert object_helpers._parent_id_for_node(replaced, "only-c") == "c-new"
-
-
-def test_reverse_parent_cache_does_not_retain_discarded_model() -> None:
+def test_parent_id_for_node_reads_only_native_hierarchy_projection() -> None:
     model = _sample_model()
-    node_ref = weakref.ref(model.nodes_by_id["asset-root"])
-    assert object_helpers._reverse_parent_index(model)
-
-    del model
-    gc.collect()
-
-    assert node_ref() is None
-
-
-def test_reverse_parent_cache_is_reused_per_model_and_invalidated_on_size_change() -> None:
-    model = _sample_model()
-    original_index = object_helpers._reverse_parent_index(model)
-    assert object_helpers._reverse_parent_index(model) is original_index
-
-    other_model = _sample_model()
-    assert object_helpers._reverse_parent_index(other_model) is not original_index
-    assert object_helpers._reverse_parent_index(model) is original_index
-
-    model.children_by_id["new-parent"] = ["new-child"]
-    updated_index = object_helpers._reverse_parent_index(model)
-    assert updated_index is not original_index
-    assert updated_index["new-child"] == "new-parent"
-
-
-def test_reverse_parent_cache_invalidates_on_revision_when_sizes_match() -> None:
-    """Equal parent/child counts but a moved child must not keep serving the stale index."""
-    model = _sample_model()
-    original_index = object_helpers._reverse_parent_index(model)
-    assert original_index["prop-b"] == "asset-child"
-
-    moved = _sample_model()
-    moved.children_by_id["asset-root"] = ["asset-child", "prop-a", "prop-b"]
-    moved.children_by_id["asset-child"] = []
-    # Identical plane sizes, different content: only the revision component catches this.
-    assert len(moved.children_by_id) == len(model.children_by_id)
-    assert len(moved.hierarchy_children_by_id) == len(model.hierarchy_children_by_id)
-    assert moved.revision != model.revision
-
-    moved_index = object_helpers._reverse_parent_index(moved)
-    assert moved_index is not original_index
-    assert moved_index["prop-b"] == "asset-root"
-    # Each model keeps its own cached index, so the untouched model still returns the original.
-    assert object_helpers._reverse_parent_index(model) is original_index
+    assert object_helpers._parent_id_for_node(model, "asset-child") == "asset-root"
+    assert object_helpers._parent_id_for_node(model, "prop-b") is None
+    assert object_helpers._parent_id_for_node(model, "asset-root") is None
 
 
 class _AcceptingValidator:

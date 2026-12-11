@@ -10,27 +10,27 @@ hierarchies, profiles) and assembles the ``BuildResult`` from the returned
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from i3x_server.domain.ports.opcua import (
     OpcUaNamespaceInfo,
     OpcUaNodeInfo,
+    OpcUaReferenceTypeInfo,
     OpcUaTypeDefinitionInfo,
 )
-from i3x_server.domain.utils import I3X_NAMESPACE_URI, expanded_node_id, namespace_uri_from_expanded_node_id
+from i3x_server.domain.utils import (
+    expanded_node_id,
+    namespace_uri_from_expanded_node_id,
+    synthetic_opcua_inverse_id,
+    synthetic_opcua_inverse_name,
+)
 from i3x_server.model.mapper import classify_opcua_reference_with_confidence, infer_kind, stable_i3x_id
 from i3x_server.model.semantic_profiles import forced_relationship_class_for_node
+from i3x_server.schemas.state import I3xSemanticDecision, OpcUaGraphEdge
 
 if TYPE_CHECKING:
     from i3x_server.model.semantic_profiles import ResolvedProfileSet
-
-logger = logging.getLogger(__name__)
-
-# Reserved i3X relationship ids: their semantics are bound to ``parentId`` and
-# ``isComposition`` (IMPLEMENTATION_GUIDE.md:450/:467), so they never label graph edges.
-_RESERVED_GRAPH_RELATIONSHIP_IDS = frozenset({"HasParent", "HasChildren", "HasComponent", "ComponentOf", "OrganizedBy"})
 
 
 @dataclass(slots=True)
@@ -43,18 +43,19 @@ class GraphResult:
 
     identity_node_id_by_source: dict[str, str]
     mapped_id_by_source: dict[str, str]
-    child_ids_by_source: dict[str, list[str]]
-    parent_id_by_source: dict[str, str | None]
     hierarchy_parent_by_id: dict[str, str]
     composition_parent_by_id: dict[str, str]
     hierarchy_children_by_id: dict[str, list[str]]
     composition_children_by_id: dict[str, list[str]]
     graph_related_by_id: dict[str, list[tuple[str, str]]]
-    relationships_by_id: dict[str, dict[str, list[str]]]
     graph_relationship_names: set[str]
     graph_relationship_namespace_by_id: dict[str, str]
     graph_relationship_display_name_by_id: dict[str, str]
+    graph_relationship_browse_name_by_id: dict[str, str]
     graph_relationship_inverse_by_id: dict[str, str]
+    graph_relationship_inverse_name_by_id: dict[str, str | None]
+    opcua_graph_edges: tuple[OpcUaGraphEdge, ...]
+    i3x_semantic_decisions: tuple[I3xSemanticDecision, ...]
 
 
 def _hierarchy_relationship_priority(reference_name: str | None) -> int:
@@ -66,32 +67,6 @@ def _hierarchy_relationship_priority(reference_name: str | None) -> int:
     if normalized == "hasorderedcomponent":
         return 2
     return 99
-
-
-def _is_event_source_reference(
-    reference_type_id: str | None, reference_name: str | None, supertypes: list[str] | None
-) -> bool:
-    """Recognize the standard event-source family without promoting arbitrary graph links."""
-    lineage = [name.lower().strip() for name in supertypes or []]
-    if "nonhierarchicalreferences" in lineage:
-        return False
-    standard_ids = {
-        "i=36",
-        "ns=0;i=36",
-        "nsu=http://opcfoundation.org/UA/;i=36",
-        "i=48",
-        "ns=0;i=48",
-        "nsu=http://opcfoundation.org/UA/;i=48",
-    }
-    if reference_type_id in standard_ids:
-        return True
-    if "hierarchicalreferences" not in lineage:
-        return False
-    # The resolver normally includes the reference's own BrowseName first. A vendor
-    # reference named HasEventSource is not necessarily a subtype of the UA type.
-    if lineage and lineage[0] == (reference_name or "").lower().strip():
-        lineage = lineage[1:]
-    return bool(set(lineage) & {"haseventsource", "hasnotifier"})
 
 
 def _would_create_parent_cycle(
@@ -116,402 +91,525 @@ def build_reference_graph(
     opc_nodes: list[OpcUaNodeInfo],
     by_source_node: dict[str, OpcUaNodeInfo],
     namespace_infos: list[OpcUaNamespaceInfo],
+    reference_type_declarations: list[OpcUaReferenceTypeInfo] | None = None,
     reference_supertypes_by_id: dict[str, list[str]],
     type_definition_hierarchy_by_id: dict[str, tuple[OpcUaTypeDefinitionInfo, ...]],
     active_profiles_by_source: dict[str, ResolvedProfileSet],
 ) -> GraphResult:
-    """Classify every outgoing reference and resolve parents, edges, and inverses.
+    """Build independent OPC UA source-graph and native i3X projections.
 
-    Iteration order follows the browse order (``by_source_node``), so relationship and
-    children lists stay deterministic across builds - the model revision hash depends on
-    their order.
+    Source edges are recorded before, and independently from, semantic classification. The
+    semantic profiles only affect the native hierarchy/composition projections.
     """
     child_sources_by_parent: dict[str, list[str]] = {}
     for node in opc_nodes:
-        if node.parent_node_id is None:
-            continue
-        child_sources_by_parent.setdefault(node.parent_node_id, []).append(node.node_id)
+        if node.parent_node_id is not None:
+            child_sources_by_parent.setdefault(node.parent_node_id, []).append(node.node_id)
 
     identity_node_id_by_source = {
-        source_id: expanded_node_id(opc_node.node_id, namespace_infos) for source_id, opc_node in by_source_node.items()
+        source_id: expanded_node_id(node.node_id, namespace_infos) for source_id, node in by_source_node.items()
     }
-    mapped_id_by_source: dict[str, str] = {}
-    child_ids_by_source: dict[str, list[str]] = {}
-    hierarchy_candidate_parents_by_child: dict[str, list[tuple[int, str, str]]] = {}
-    composition_candidate_parents_by_child: dict[str, list[tuple[int, str, str]]] = {}
-    event_source_candidate_parents_by_child: dict[str, set[str]] = {}
-    graph_related_by_source: dict[str, list[tuple[str, str, str]]] = {}
-    graph_namespaces_by_name: dict[str, set[str]] = {}
-    graph_relationship_ids_by_name: dict[tuple[str, str], str] = {}
-    graph_inverse_names_by_name: dict[tuple[str, str], str] = {}
+    mapped_id_by_source = {
+        source_id: stable_i3x_id(identity_node_id_by_source[source_id], infer_kind(node))
+        for source_id, node in by_source_node.items()
+    }
+    # Canonical ReferenceType identity is its ExpandedNodeId. BrowseName and InverseName are
+    # metadata, never identity. One node with inconsistent browse metadata is kept under its
+    # canonical ID and resolved deterministically rather than duplicating the type.
+    type_metadata: dict[str, tuple[str, str]] = {}
+    inverse_member_by_id: dict[str, str] = {}
+    source_edges: list[OpcUaGraphEdge] = []
+    observed_edges: list[tuple[str, str, str]] = []
+    seen_source_edges: set[tuple[str, str, str]] = set()
+    hierarchy_candidates: dict[str, list[tuple[int, str, str, str | None]]] = {}
+    composition_candidates: dict[str, list[tuple[int, str, str, str | None]]] = {}
+    decisions: list[I3xSemanticDecision] = []
 
-    def register_graph_relationship(name: str, reference_type_id: str | None) -> tuple[str, str]:
-        if reference_type_id is None:
-            relationship_id = name
-            namespace_uri = I3X_NAMESPACE_URI
-            graph_namespaces_by_name.setdefault(name, set()).add(namespace_uri)
-            graph_relationship_ids_by_name[(name, namespace_uri)] = relationship_id
-            return namespace_uri, relationship_id
-        expanded_reference_type_id = expanded_node_id(reference_type_id, namespace_infos)
-        namespace_uri = namespace_uri_from_expanded_node_id(expanded_reference_type_id)
-        if namespace_uri is None:
-            raise ValueError(f"Cannot resolve namespace for reference type {reference_type_id!r}")
-        relationship_id = expanded_reference_type_id
-        graph_namespaces_by_name.setdefault(name, set()).add(namespace_uri)
-        graph_relationship_ids_by_name[(name, namespace_uri)] = relationship_id
-        return namespace_uri, relationship_id
-
-    parent_id_by_source: dict[str, str | None] = {}
-
-    for source_id, opc_node in by_source_node.items():
-        mapped_id = stable_i3x_id(identity_node_id_by_source[source_id], infer_kind(opc_node))
-        mapped_id_by_source[source_id] = mapped_id
-        active_profiles = active_profiles_by_source[source_id]
-
-        child_sources = child_sources_by_parent.get(source_id, [])
-        child_ids = [
-            stable_i3x_id(
-                identity_node_id_by_source[child_source],
-                infer_kind(by_source_node[child_source]),
-            )
-            for child_source in child_sources
-        ]
-        child_ids_by_source[source_id] = child_ids
-
-        reference_entries: list[tuple[str, str | None, str | None, str | None]] = []
-        outgoing_refs = getattr(opc_node, "outgoing_references", [])
-        if outgoing_refs:
-            for ref in outgoing_refs:
-                target_node_id = getattr(ref, "target_node_id", None)
-                if not isinstance(target_node_id, str) or target_node_id not in by_source_node:
-                    continue
-                reference_entries.append(
-                    (
-                        target_node_id,
-                        getattr(ref, "reference_type_id", None),
-                        getattr(ref, "reference_browse_name", None),
-                        getattr(ref, "reference_inverse_name", None),
+    for source_id, source_node in by_source_node.items():
+        entries: list[tuple[str, str | None, str | None, str | None, bool]] = []
+        outgoing = getattr(source_node, "outgoing_references", [])
+        if outgoing:
+            for reference in outgoing:
+                target_id = getattr(reference, "target_node_id", None)
+                if isinstance(target_id, str):
+                    entries.append(
+                        (
+                            target_id,
+                            getattr(reference, "reference_type_id", None),
+                            getattr(reference, "reference_browse_name", None),
+                            getattr(reference, "reference_inverse_name", None),
+                            bool(getattr(reference, "is_forward", True)),
+                        )
                     )
-                )
         else:
-            for child_source in child_sources:
-                child_node = by_source_node[child_source]
-                fallback_reference_browse_name = "HasProperty" if child_node.node_class == "Variable" else "Organizes"
-                reference_entries.append((child_source, None, fallback_reference_browse_name, None))
+            for child_source_id in child_sources_by_parent.get(source_id, []):
+                child = by_source_node[child_source_id]
+                name = "HasProperty" if child.node_class == "Variable" else "Organizes"
+                # This is a discovery-tree fallback, not an OPC UA ReferenceDescription.
+                entries.append((child_source_id, None, name, None, True))
 
-        seen_relationship_edges: set[tuple[str, str | None]] = set()
-        for (
-            target_source_id,
-            reference_type_id,
-            reference_browse_name,
-            reference_inverse_name,
-        ) in reference_entries:
-            child_node = by_source_node[target_source_id]
-            child_id = stable_i3x_id(identity_node_id_by_source[target_source_id], infer_kind(child_node))
-            if (target_source_id, reference_type_id) in seen_relationship_edges:
-                continue
-            seen_relationship_edges.add((target_source_id, reference_type_id))
+        for target_source_id, reference_type_id, browse_name, inverse_name, is_forward in entries:
+            edge_id: str | None = None
+            expanded_reference_type_id: str | None = None
+            namespace_uri: str | None = None
+            member_name = browse_name or reference_type_id or "UnknownReferenceType"
+            if isinstance(reference_type_id, str) and reference_type_id:
+                expanded_reference_type_id = expanded_node_id(reference_type_id, namespace_infos)
+                namespace_uri = namespace_uri_from_expanded_node_id(expanded_reference_type_id)
+                prior = type_metadata.get(expanded_reference_type_id)
+                candidate = (namespace_uri or "", member_name)
+                if prior is None or candidate < prior:
+                    type_metadata[expanded_reference_type_id] = candidate
+                member_name = type_metadata[expanded_reference_type_id][1]
+                if inverse_name:
+                    previous_inverse = inverse_member_by_id.get(expanded_reference_type_id)
+                    if previous_inverse is None or inverse_name < previous_inverse:
+                        inverse_member_by_id[expanded_reference_type_id] = inverse_name
 
-            relationship_class, confidence = classify_opcua_reference_with_confidence(
-                reference_type_node_id=reference_type_id,
-                reference_browse_name=reference_browse_name,
-                supertype_browse_names=reference_supertypes_by_id.get(reference_type_id)
-                if isinstance(reference_type_id, str)
-                else None,
-                target_node_class=child_node.node_class,
-                profiles=active_profiles.profiles,
-            )
-            forced_relationship_class = forced_relationship_class_for_node(
-                child_node,
-                active_profiles_by_source.get(target_source_id),
-                type_definition_hierarchy_by_id.get(child_node.type_definition_id or "", ()),
-            )
-            if forced_relationship_class is not None:
-                relationship_class = forced_relationship_class
-
-            relationship_name = reference_browse_name or (
-                "HasProperty" if child_node.node_class == "Variable" else "Organizes"
-            )
-            if relationship_class == "hierarchy":
-                hierarchy_candidate_parents_by_child.setdefault(child_id, []).append(
-                    (_hierarchy_relationship_priority(relationship_name), source_id, relationship_name)
+                canonical_source_id, canonical_target_id = (
+                    (source_id, target_source_id) if is_forward else (target_source_id, source_id)
                 )
-            elif relationship_class == "composition":
-                composition_candidate_parents_by_child.setdefault(child_id, []).append(
-                    (_hierarchy_relationship_priority(relationship_name), source_id, relationship_name)
-                )
-            else:
-                if relationship_class == "graph" and _is_event_source_reference(
-                    reference_type_id,
-                    reference_browse_name,
-                    reference_supertypes_by_id.get(reference_type_id) if reference_type_id is not None else None,
-                ):
-                    event_source_candidate_parents_by_child.setdefault(child_id, set()).add(source_id)
-                reference_namespace, relationship_id = register_graph_relationship(
-                    relationship_name,
-                    reference_type_id,
-                )
-                if isinstance(reference_inverse_name, str) and reference_inverse_name:
-                    graph_inverse_names_by_name.setdefault(
-                        (relationship_id, reference_namespace),
-                        reference_inverse_name,
+                dedupe_key = (canonical_source_id, canonical_target_id, expanded_reference_type_id)
+                if dedupe_key in seen_source_edges:
+                    continue
+                seen_source_edges.add(dedupe_key)
+                source_expanded_id = expanded_node_id(canonical_source_id, namespace_infos)
+                target_expanded_id = expanded_node_id(canonical_target_id, namespace_infos)
+                edge_id = f"{source_expanded_id}|{expanded_reference_type_id}|{target_expanded_id}"
+                source_edges.append(
+                    OpcUaGraphEdge(
+                        edge_id=edge_id,
+                        source_node_id=canonical_source_id,
+                        target_node_id=canonical_target_id,
+                        reference_type_id=reference_type_id,
+                        reference_browse_name=member_name,
+                        reference_type_namespace_uri=namespace_uri,
+                        expanded_source_node_id=source_expanded_id,
+                        expanded_target_node_id=target_expanded_id,
+                        expanded_reference_type_id=expanded_reference_type_id,
+                        inverse_reference_browse_name=inverse_member_by_id.get(expanded_reference_type_id),
                     )
-                graph_related_by_source.setdefault(source_id, []).append(
-                    (relationship_id, reference_namespace, child_id)
+                )
+                observed_edges.append((canonical_source_id, canonical_target_id, expanded_reference_type_id))
+
+            # Semantic interpretation is deliberately separate from source edge preservation.
+            semantic_source_id, semantic_target_id = (
+                (source_id, target_source_id) if is_forward else (target_source_id, source_id)
+            )
+            semantic_source_node = by_source_node.get(semantic_source_id)
+            semantic_target_node = by_source_node.get(semantic_target_id)
+            if semantic_source_node is None or semantic_target_node is None:
+                if edge_id is not None:
+                    decisions.append(
+                        I3xSemanticDecision(
+                            source_edge_id=edge_id,
+                            plane="none",
+                            relationship_id=expanded_reference_type_id or member_name,
+                            status="unresolved_endpoint",
+                            diagnostic="An endpoint is outside the discovered node scope; source edge retained.",
+                        )
+                    )
+                continue
+
+            semantic_source_profile = active_profiles_by_source.get(semantic_source_id)
+            classification, _confidence = classify_opcua_reference_with_confidence(
+                reference_type_node_id=reference_type_id,
+                reference_browse_name=member_name,
+                supertype_browse_names=reference_supertypes_by_id.get(reference_type_id or ""),
+                target_node_class=semantic_target_node.node_class,
+                profiles=semantic_source_profile.profiles if semantic_source_profile else (),
+            )
+            forced = forced_relationship_class_for_node(
+                semantic_target_node,
+                active_profiles_by_source.get(semantic_target_id),
+                type_definition_hierarchy_by_id.get(semantic_target_node.type_definition_id or "", ()),
+            )
+            if forced is not None:
+                classification = forced
+            semantic_child_id = mapped_id_by_source[semantic_target_id]
+            semantic_edge_id = edge_id or (f"tree-fallback|{semantic_source_id}|{semantic_target_id}|{member_name}")
+            decision_plane = "none"
+            relationship_member = member_name
+            if classification == "hierarchy":
+                decision_plane = "hierarchy"
+                relationship_member = "HasChildren"
+                hierarchy_candidates.setdefault(semantic_child_id, []).append(
+                    (
+                        _hierarchy_relationship_priority(member_name),
+                        semantic_source_id,
+                        member_name,
+                        semantic_edge_id,
+                    )
+                )
+            elif classification == "composition":
+                decision_plane = "composition"
+                relationship_member = "HasComponent"
+                composition_candidates.setdefault(semantic_child_id, []).append(
+                    (
+                        _hierarchy_relationship_priority(member_name),
+                        semantic_source_id,
+                        member_name,
+                        semantic_edge_id,
+                    )
+                )
+            if decision_plane == "none":
+                decisions.append(
+                    I3xSemanticDecision(
+                        source_edge_id=semantic_edge_id,
+                        plane="none",
+                        relationship_id=relationship_member,
+                        status="graph_only",
+                        mapping_rule_id="semantic-profile-classification",
+                    )
                 )
 
+    # Resolve at most one hierarchy/composition parent per child deterministically. Cyclic
+    # candidates are rejected with a diagnostic; source edges above remain untouched.
     hierarchy_parent_by_id: dict[str, str] = {}
     composition_parent_by_id: dict[str, str] = {}
-    hierarchy_children_by_id: dict[str, list[str]] = {
-        mapped_id_by_source[source_id]: [] for source_id in by_source_node
-    }
-    composition_children_by_id: dict[str, list[str]] = {
-        mapped_id_by_source[source_id]: [] for source_id in by_source_node
-    }
-    graph_entries_by_id: dict[str, list[tuple[str, str, str]]] = {
-        mapped_id_by_source[source_id]: list(graph_related_by_source.get(source_id, [])) for source_id in by_source_node
-    }
-    relationships_by_id: dict[str, dict[str, list[str]]] = {
-        mapped_id_by_source[source_id]: {} for source_id in by_source_node
-    }
+    hierarchy_children_by_id: dict[str, list[str]] = {element_id: [] for element_id in mapped_id_by_source.values()}
+    composition_children_by_id: dict[str, list[str]] = {element_id: [] for element_id in mapped_id_by_source.values()}
 
-    for child_id, candidates in hierarchy_candidate_parents_by_child.items():
-        selected_priority, selected_parent_id, _selected_relationship_name = sorted(
-            candidates,
-            key=lambda item: (item[0], item[1], item[2]),
-        )[0]
-        hierarchy_parent_by_id[child_id] = mapped_id_by_source[selected_parent_id]
-        parent_id_by_source[child_id] = selected_parent_id
-        hierarchy_children_by_id.setdefault(mapped_id_by_source[selected_parent_id], []).append(child_id)
-        if len(candidates) > 1:
-            for candidate_priority, candidate_parent_id, _candidate_relationship_name in candidates:
-                if candidate_parent_id == selected_parent_id and candidate_priority == selected_priority:
-                    continue
-                reference_namespace = register_graph_relationship("OrganizedBy", None)
-                graph_entries_by_id.setdefault(child_id, []).append(
-                    ("OrganizedBy", reference_namespace, mapped_id_by_source[candidate_parent_id])
-                )
+    source_id_by_mapped_id = {mapped_id: source_id for source_id, mapped_id in mapped_id_by_source.items()}
 
-    for child_id, candidates in composition_candidate_parents_by_child.items():
-        selected_parent_id = sorted(
-            candidates,
-            key=lambda item: (item[0], item[1], item[2]),
-        )[0][1]
-        composition_parent_by_id[child_id] = mapped_id_by_source[selected_parent_id]
-        composition_children_by_id.setdefault(mapped_id_by_source[selected_parent_id], []).append(child_id)
-        parent_id_by_source[child_id] = parent_id_by_source.get(child_id, selected_parent_id)
+    def discovered_parent_candidate(
+        child_id: str,
+        best_candidates: list[tuple[int, str, str, str | None]],
+    ) -> tuple[int, str, str, str | None] | None:
+        child_source_id = source_id_by_mapped_id[child_id]
+        discovered_parent_id = by_source_node[child_source_id].parent_node_id
+        if discovered_parent_id is None:
+            return None
+        matching_parents = [
+            parent_candidate for parent_candidate in best_candidates if parent_candidate[1] == discovered_parent_id
+        ]
+        return matching_parents[0] if matching_parents else None
 
-    # Event routing is not structural ownership. Use it only to place otherwise parentless
-    # nodes, retaining the original graph edges and preferring existing structural parents.
-    for child_id in sorted(event_source_candidate_parents_by_child):
-        if child_id in hierarchy_parent_by_id or child_id in composition_parent_by_id:
-            continue
-        event_sources = sorted(
-            event_source_candidate_parents_by_child[child_id], key=identity_node_id_by_source.__getitem__
-        )
-        for source_id in event_sources:
-            parent_id = mapped_id_by_source[source_id]
+    for child_id in sorted(hierarchy_candidates):
+        candidates = sorted(hierarchy_candidates[child_id], key=lambda item: (item[0], item[1], item[2]))
+        best_priority = candidates[0][0]
+        best_candidates = [parent_candidate for parent_candidate in candidates if parent_candidate[0] == best_priority]
+        if len(best_candidates) != 1:
+            discovered_parent = discovered_parent_candidate(child_id, best_candidates)
+            if discovered_parent is not None:
+                for parent_candidate in best_candidates:
+                    if parent_candidate[1] == discovered_parent[1]:
+                        if parent_candidate != discovered_parent:
+                            decisions.append(
+                                I3xSemanticDecision(
+                                    source_edge_id=parent_candidate[3] or "",
+                                    plane="hierarchy",
+                                    relationship_id="HasChildren",
+                                    status="mapped",
+                                    mapping_rule_id="semantic-profile-classification",
+                                )
+                            )
+                        continue
+                    _priority, _parent_source_id, member_name, source_edge_id = parent_candidate
+                    decisions.append(
+                        I3xSemanticDecision(
+                            source_edge_id=source_edge_id or "",
+                            plane="hierarchy",
+                            relationship_id="HasChildren",
+                            status="rejected_conflict",
+                            diagnostic=(
+                                f"Rejected {member_name!r}: the discovered browse parent "
+                                "selects a different equally prioritized parent."
+                            ),
+                        )
+                    )
+                candidates = [discovered_parent] + [
+                    parent_candidate for parent_candidate in candidates if parent_candidate[0] != best_priority
+                ]
+                best_candidates = [discovered_parent]
+            else:
+                for _priority, _parent_source_id, member_name, source_edge_id in candidates:
+                    is_conflict = _priority == best_priority
+                    decisions.append(
+                        I3xSemanticDecision(
+                            source_edge_id=source_edge_id or "",
+                            plane="hierarchy",
+                            relationship_id="HasChildren",
+                            status="rejected_conflict" if is_conflict else "rejected_lower_priority",
+                            diagnostic=f"Rejected {member_name!r}: {len(best_candidates)} equally prioritized parents."
+                            if is_conflict
+                            else f"Rejected {member_name!r}: lower hierarchy priority than conflicting candidates.",
+                        )
+                    )
+                continue
+        selected_parent = False
+        for candidate_index, (
+            candidate_priority,
+            parent_source_id,
+            member_name,
+            source_edge_id,
+        ) in enumerate(candidates):
+            parent_id = mapped_id_by_source[parent_source_id]
             if _would_create_parent_cycle(child_id, parent_id, hierarchy_parent_by_id, composition_parent_by_id):
+                decisions.append(
+                    I3xSemanticDecision(
+                        source_edge_id=source_edge_id or "",
+                        plane="hierarchy",
+                        relationship_id="HasChildren",
+                        status="rejected_cycle",
+                        diagnostic=f"Rejected {member_name!r}: would create a hierarchy cycle.",
+                    )
+                )
                 continue
             hierarchy_parent_by_id[child_id] = parent_id
-            parent_id_by_source[child_id] = source_id
-            hierarchy_children_by_id[parent_id].append(child_id)
-            break
-
-    graph_relationship_ids: dict[tuple[str, str], str] = dict(graph_relationship_ids_by_name)
-    graph_relationship_namespace_by_id: dict[str, str] = {}
-    graph_relationship_display_name_by_id: dict[str, str] = {}
-    for name, namespaces in sorted(graph_namespaces_by_name.items()):
-        for namespace_uri in sorted(namespaces):
-            relationship_id = graph_relationship_ids[(name, namespace_uri)]
-            if relationship_id in graph_relationship_namespace_by_id:
-                raise ValueError(f"Expanded relationship ID {relationship_id!r} is ambiguous")
-            graph_relationship_namespace_by_id[relationship_id] = namespace_uri
-            graph_relationship_display_name_by_id[relationship_id] = name
-    graph_relationship_names = set(graph_relationship_namespace_by_id)
-    graph_related_by_id = {
-        source_id: [(relationship_id, target_id) for relationship_id, _namespace_uri, target_id in entries]
-        for source_id, entries in graph_entries_by_id.items()
-    }
-
-    for parent_id, child_ids in hierarchy_children_by_id.items():
-        for child_id in child_ids:
-            _append_relationship(relationships_by_id, parent_id, "HasChildren", child_id)
-            _append_relationship(relationships_by_id, child_id, "HasParent", parent_id)
-
-    for parent_id, child_ids in composition_children_by_id.items():
-        for child_id in child_ids:
-            _append_relationship(relationships_by_id, parent_id, "HasComponent", child_id)
-            _append_relationship(relationships_by_id, child_id, "ComponentOf", parent_id)
-
-    # Inverse pairing follows the i3X rules (IMPLEMENTATION_GUIDE.md:397/:434): reserved
-    # hierarchy/composition names never label graph edges, natural inverse names are reused
-    # only for mutual pairs, and reverse-only ids stay unique per forward relationship.
-    graph_ids_by_direction: dict[tuple[str, str], set[str]] = {}
-    for source_id, entries in graph_entries_by_id.items():
-        for relationship_id, _namespace_uri, target_id in entries:
-            graph_ids_by_direction.setdefault((source_id, target_id), set()).add(relationship_id)
-
-    graph_relationship_inverse_by_id = _derive_graph_inverses(
-        graph_related_by_id=graph_related_by_id,
-        graph_ids_by_direction=graph_ids_by_direction,
-        graph_relationship_ids=graph_relationship_ids,
-        graph_relationship_namespace_by_id=graph_relationship_namespace_by_id,
-        graph_relationship_display_name_by_id=graph_relationship_display_name_by_id,
-        graph_inverse_names_by_name=graph_inverse_names_by_name,
-    )
-
-    for source_id, graph_relations in graph_related_by_id.items():
-        for relationship_name, target_id in graph_relations:
-            _append_relationship(relationships_by_id, source_id, relationship_name, target_id)
-            _append_relationship(
-                relationships_by_id,
-                target_id,
-                graph_relationship_inverse_by_id[relationship_name],
-                source_id,
+            hierarchy_children_by_id.setdefault(parent_id, []).append(child_id)
+            decisions.append(
+                I3xSemanticDecision(
+                    source_edge_id=source_edge_id or "",
+                    plane="hierarchy",
+                    relationship_id="HasChildren",
+                    status="mapped",
+                    mapping_rule_id=(
+                        "semantic-profile-classification"
+                        if candidate_priority == best_priority
+                        else "cycle-safe-priority-fallback"
+                    ),
+                )
             )
+            selected_parent = True
+            for _lower_priority, _lower_parent, lower_name, lower_edge_id in candidates[candidate_index + 1 :]:
+                decisions.append(
+                    I3xSemanticDecision(
+                        source_edge_id=lower_edge_id or "",
+                        plane="hierarchy",
+                        relationship_id="HasChildren",
+                        status="rejected_lower_priority",
+                        diagnostic=f"Rejected {lower_name!r}: lower hierarchy priority than selected parent.",
+                    )
+                )
+            break
+        if not selected_parent:
+            continue
+
+    for child_id in sorted(composition_candidates):
+        candidates = sorted(composition_candidates[child_id], key=lambda item: (item[0], item[1], item[2]))
+        best_priority = candidates[0][0]
+        best_candidates = [parent_candidate for parent_candidate in candidates if parent_candidate[0] == best_priority]
+        if len(best_candidates) != 1:
+            discovered_parent = discovered_parent_candidate(child_id, best_candidates)
+            if discovered_parent is not None:
+                for parent_candidate in best_candidates:
+                    if parent_candidate[1] == discovered_parent[1]:
+                        if parent_candidate != discovered_parent:
+                            decisions.append(
+                                I3xSemanticDecision(
+                                    source_edge_id=parent_candidate[3] or "",
+                                    plane="composition",
+                                    relationship_id="HasComponent",
+                                    status="mapped",
+                                    mapping_rule_id="semantic-profile-classification",
+                                )
+                            )
+                        continue
+                    _priority, _parent_source_id, member_name, source_edge_id = parent_candidate
+                    decisions.append(
+                        I3xSemanticDecision(
+                            source_edge_id=source_edge_id or "",
+                            plane="composition",
+                            relationship_id="HasComponent",
+                            status="rejected_conflict",
+                            diagnostic=(
+                                f"Rejected {member_name!r}: the discovered browse parent "
+                                "selects a different equally prioritized parent."
+                            ),
+                        )
+                    )
+                candidates = [discovered_parent] + [
+                    parent_candidate for parent_candidate in candidates if parent_candidate[0] != best_priority
+                ]
+                best_candidates = [discovered_parent]
+            else:
+                for _priority, _parent_source_id, member_name, source_edge_id in candidates:
+                    is_conflict = _priority == best_priority
+                    decisions.append(
+                        I3xSemanticDecision(
+                            source_edge_id=source_edge_id or "",
+                            plane="composition",
+                            relationship_id="HasComponent",
+                            status="rejected_conflict" if is_conflict else "rejected_lower_priority",
+                            diagnostic=f"Rejected {member_name!r}: {len(best_candidates)} equally prioritized parents."
+                            if is_conflict
+                            else f"Rejected {member_name!r}: lower composition priority than conflicting candidates.",
+                        )
+                    )
+                continue
+        selected_parent = False
+        for candidate_index, (
+            candidate_priority,
+            parent_source_id,
+            member_name,
+            source_edge_id,
+        ) in enumerate(candidates):
+            parent_id = mapped_id_by_source[parent_source_id]
+            if _would_create_parent_cycle(child_id, parent_id, hierarchy_parent_by_id, composition_parent_by_id):
+                decisions.append(
+                    I3xSemanticDecision(
+                        source_edge_id=source_edge_id or "",
+                        plane="composition",
+                        relationship_id="HasComponent",
+                        status="rejected_cycle",
+                        diagnostic=f"Rejected {member_name!r}: would create an ownership cycle.",
+                    )
+                )
+                continue
+            composition_parent_by_id[child_id] = parent_id
+            composition_children_by_id.setdefault(parent_id, []).append(child_id)
+            decisions.append(
+                I3xSemanticDecision(
+                    source_edge_id=source_edge_id or "",
+                    plane="composition",
+                    relationship_id="HasComponent",
+                    status="mapped",
+                    mapping_rule_id=(
+                        "semantic-profile-classification"
+                        if candidate_priority == best_priority
+                        else "cycle-safe-priority-fallback"
+                    ),
+                )
+            )
+            selected_parent = True
+            for _lower_priority, _lower_parent, lower_name, lower_edge_id in candidates[candidate_index + 1 :]:
+                decisions.append(
+                    I3xSemanticDecision(
+                        source_edge_id=lower_edge_id or "",
+                        plane="composition",
+                        relationship_id="HasComponent",
+                        status="rejected_lower_priority",
+                        diagnostic=f"Rejected {lower_name!r}: lower composition priority than selected parent.",
+                    )
+                )
+            break
+        if not selected_parent:
+            continue
+
+    # Pair reciprocal OPC UA ReferenceTypes by their declared BrowseName/InverseName. When no
+    # reciprocal node exists, register a stable synthetic i3X inverse so reverse traversal and
+    # RelationshipType.reverseOf still reference a registered elementId.
+    declaration_by_id: dict[str, OpcUaReferenceTypeInfo] = {}
+    for declaration_info in reference_type_declarations or ():
+        declaration_id = expanded_node_id(
+            declaration_info.expanded_node_id or declaration_info.node_id, namespace_infos
+        )
+        declaration_by_id[declaration_id] = declaration_info
+
+    inverse_by_id: dict[str, str] = {}
+    inverse_name_by_id: dict[str, str | None] = {}
+
+    def browse_name_for(type_id: str) -> str | None:
+        declaration = declaration_by_id.get(type_id)
+        if declaration is not None:
+            return declaration.browse_name
+        metadata = type_metadata.get(type_id)
+        return metadata[1] if metadata is not None else None
+
+    def inverse_name_for(type_id: str) -> str | None:
+        declaration = declaration_by_id.get(type_id)
+        if declaration is not None and declaration.inverse_name:
+            return declaration.inverse_name
+        return inverse_member_by_id.get(type_id)
+
+    for type_id in sorted(tuple(type_metadata)):
+        namespace, member = type_metadata[type_id]
+        inverse_member = inverse_name_for(type_id)
+        inverse_name_by_id[type_id] = inverse_member
+        if type_id in inverse_by_id:
+            continue
+
+        inverse_candidates = {
+            candidate_id
+            for candidate_id in set(declaration_by_id) | set(type_metadata)
+            if candidate_id != type_id
+            and browse_name_for(candidate_id) == inverse_member
+            and inverse_name_for(candidate_id) == member
+        }
+        if len(inverse_candidates) == 1:
+            inverse_type_id = next(iter(inverse_candidates))
+            inverse_declaration = declaration_by_id.get(inverse_type_id)
+            if inverse_declaration is not None:
+                inverse_namespace = inverse_declaration.namespace_uri
+                inverse_member_name = inverse_declaration.browse_name
+            else:
+                inverse_namespace = namespace_uri_from_expanded_node_id(inverse_type_id)
+                inverse_member_name = browse_name_for(inverse_type_id) or member
+            inverse_inverse_name = inverse_name_for(inverse_type_id)
+            reciprocal_candidates = {
+                candidate_id
+                for candidate_id in set(declaration_by_id) | set(type_metadata)
+                if candidate_id != inverse_type_id
+                and browse_name_for(candidate_id) == inverse_inverse_name
+                and inverse_name_for(candidate_id) == inverse_member_name
+            }
+            if reciprocal_candidates == {type_id}:
+                type_metadata[inverse_type_id] = (inverse_namespace or namespace, inverse_member_name)
+                inverse_by_id[type_id] = inverse_type_id
+                inverse_by_id[inverse_type_id] = type_id
+                inverse_name_by_id[inverse_type_id] = inverse_inverse_name
+            else:
+                inverse_type_id = synthetic_opcua_inverse_id(type_id)
+                synthetic_member_name = synthetic_opcua_inverse_name(member, inverse_member)
+                type_metadata[inverse_type_id] = (namespace, synthetic_member_name)
+                inverse_by_id[type_id] = inverse_type_id
+                inverse_by_id[inverse_type_id] = type_id
+                inverse_name_by_id[inverse_type_id] = member
+        else:
+            inverse_type_id = synthetic_opcua_inverse_id(type_id)
+            synthetic_member_name = synthetic_opcua_inverse_name(member, inverse_member)
+            type_metadata[inverse_type_id] = (namespace, synthetic_member_name)
+            inverse_by_id[type_id] = inverse_type_id
+            inverse_by_id[inverse_type_id] = type_id
+            inverse_name_by_id[inverse_type_id] = member
+
+    for type_id in type_metadata:
+        inverse_by_id.setdefault(type_id, type_id)
+        inverse_name_by_id.setdefault(type_id, inverse_member_by_id.get(type_id))
+
+    graph_relationship_namespace_by_id = {type_id: namespace for type_id, (namespace, _) in type_metadata.items()}
+    graph_relationship_browse_name_by_id = {type_id: member for type_id, (_, member) in type_metadata.items()}
+    graph_relationship_display_name_by_id = {
+        type_id: (declaration_by_id[type_id].display_name or member if type_id in declaration_by_id else member)
+        for type_id, (_namespace, member) in type_metadata.items()
+    }
+    graph_relationship_names = set(type_metadata)
+    graph_relationship_inverse_by_id = inverse_by_id
+
+    # A traversal adjacency is a node-oriented view of the preserved source edges. Reverse
+    # traversal uses a declared inverse ReferenceType when available, otherwise the same
+    # canonical ReferenceType identity with its InverseName retained separately.
+    graph_related_by_id: dict[str, list[tuple[str, str]]] = {
+        element_id: [] for element_id in mapped_id_by_source.values()
+    }
+    for source_id, target_source_id, type_id in observed_edges:
+        if source_id not in mapped_id_by_source or target_source_id not in mapped_id_by_source:
+            continue
+        source_element_id = mapped_id_by_source[source_id]
+        target_element_id = mapped_id_by_source[target_source_id]
+        graph_related_by_id[source_element_id].append((type_id, target_element_id))
+        graph_related_by_id[target_element_id].append((graph_relationship_inverse_by_id[type_id], source_element_id))
+
+    source_edges.sort(key=lambda edge: edge.edge_id)
+    for edges in graph_related_by_id.values():
+        edges[:] = sorted(set(edges))
+    decisions.sort(key=lambda decision: (decision.source_edge_id, decision.plane, decision.status))
 
     return GraphResult(
         identity_node_id_by_source=identity_node_id_by_source,
         mapped_id_by_source=mapped_id_by_source,
-        child_ids_by_source=child_ids_by_source,
-        parent_id_by_source=parent_id_by_source,
         hierarchy_parent_by_id=hierarchy_parent_by_id,
         composition_parent_by_id=composition_parent_by_id,
         hierarchy_children_by_id=hierarchy_children_by_id,
         composition_children_by_id=composition_children_by_id,
         graph_related_by_id=graph_related_by_id,
-        relationships_by_id=relationships_by_id,
         graph_relationship_names=graph_relationship_names,
         graph_relationship_namespace_by_id=graph_relationship_namespace_by_id,
         graph_relationship_display_name_by_id=graph_relationship_display_name_by_id,
+        graph_relationship_browse_name_by_id=graph_relationship_browse_name_by_id,
         graph_relationship_inverse_by_id=graph_relationship_inverse_by_id,
+        graph_relationship_inverse_name_by_id=inverse_name_by_id,
+        opcua_graph_edges=tuple(source_edges),
+        i3x_semantic_decisions=tuple(decisions),
     )
-
-
-def _append_relationship(
-    relationships_by_id: dict[str, dict[str, list[str]]],
-    source_id: str,
-    relationship_type: str,
-    target_id: str,
-) -> None:
-    by_relationship = relationships_by_id.setdefault(source_id, {})
-    targets = by_relationship.setdefault(relationship_type, [])
-    if target_id not in targets:
-        targets.append(target_id)
-
-
-def _derive_graph_inverses(
-    *,
-    graph_related_by_id: dict[str, list[tuple[str, str]]],
-    graph_ids_by_direction: dict[tuple[str, str], set[str]],
-    graph_relationship_ids: dict[tuple[str, str], str],
-    graph_relationship_namespace_by_id: dict[str, str],
-    graph_relationship_display_name_by_id: dict[str, str],
-    graph_inverse_names_by_name: dict[tuple[str, str], str],
-) -> dict[str, str]:
-    """Pair every graph relationship with the relationship id of its inverse.
-
-    i3X requires a registered, symmetric ``reverseOf`` for every relationship type
-    (IMPLEMENTATION_GUIDE.md:397) and bidirectional edge storage (:434). Only a few i3X names
-    overlap OPC UA reference names, so inverse ids are allocated with three rules:
-
-    - reserved hierarchy/composition names never become graph inverses (their semantics are bound
-      to ``parentId`` and ``isComposition``, :450/:467);
-    - a name published by the address space - a modelled opposite edge or the ``InverseName``
-      attribute (OPC UA Part 3, e.g. ``HasNotifier`` -> ``NotifierOf``) - is reused only when the
-      pair is mutual, otherwise a shared or foreign inverse would break the registry chain;
-    - the reverse otherwise stays unique per forward relationship: bare browse name when it is
-      unambiguous, ``<namespace>:<name>`` when the bare name is already taken (the forward
-      ReferenceType defines its inverse, so its namespace is the correct owner), and
-      ``inverseOf_<forward>`` as the last fallback.
-    """
-    namespace_by_relationship = {
-        relationship_id: namespace_uri for (name, namespace_uri), relationship_id in graph_relationship_ids.items()
-    }
-    candidates: dict[str, str | None] = {}
-    raw_inverse_names: dict[str, str] = {}
-
-    for source_id in sorted(graph_related_by_id):
-        for relationship_id, target_id in sorted(graph_related_by_id[source_id]):
-            if relationship_id in _RESERVED_GRAPH_RELATIONSHIP_IDS:
-                candidates[relationship_id] = None
-                continue
-            opposite = graph_ids_by_direction.get((target_id, source_id), set()) - {relationship_id}
-            if len(opposite) == 1:
-                opposite_candidate = next(iter(opposite))
-                if opposite_candidate in _RESERVED_GRAPH_RELATIONSHIP_IDS:
-                    logger.warning(
-                        "Graph relationship %r models reserved reverse %r; using a synthetic inverse",
-                        relationship_id,
-                        opposite_candidate,
-                    )
-                    candidates[relationship_id] = None
-                    continue
-                candidates[relationship_id] = opposite_candidate
-                continue
-            forward_display = graph_relationship_display_name_by_id.get(relationship_id, relationship_id)
-            forward_namespace = namespace_by_relationship.get(relationship_id)
-            if forward_namespace is None:
-                candidates[relationship_id] = None
-                continue
-            attribute_inverse = graph_inverse_names_by_name.get((relationship_id, forward_namespace))
-            if not attribute_inverse or attribute_inverse == forward_display:
-                candidates[relationship_id] = None
-                continue
-            if attribute_inverse in _RESERVED_GRAPH_RELATIONSHIP_IDS:
-                logger.warning(
-                    "Ignoring InverseName %r for graph relationship %r: reserved i3X relationship name",
-                    attribute_inverse,
-                    relationship_id,
-                )
-                candidates[relationship_id] = None
-                continue
-            raw_inverse_names[relationship_id] = attribute_inverse
-            candidates[relationship_id] = f"inverseOf_{relationship_id}"
-
-    inverse_by_id: dict[str, str] = {}
-    claimed = set(graph_relationship_namespace_by_id)
-    for relationship_id in sorted(candidates):
-        candidate = candidates[relationship_id]
-        if candidate is None or candidate == relationship_id:
-            inverse_by_id[relationship_id] = _synthetic_inverse_relationship_id(relationship_id)
-            claimed.add(inverse_by_id[relationship_id])
-            continue
-        if candidate in graph_relationship_namespace_by_id:
-            if candidates.get(candidate) == relationship_id:
-                inverse_by_id[relationship_id] = candidate
-                continue
-            logger.warning(
-                "Inverse %r of graph relationship %r declares its own reverse; qualifying the inverse id",
-                candidate,
-                relationship_id,
-            )
-            raw_name = graph_relationship_display_name_by_id.get(candidate, candidate)
-        else:
-            if candidate not in claimed:
-                inverse_by_id[relationship_id] = candidate
-                claimed.add(candidate)
-                continue
-            raw_name = raw_inverse_names.get(relationship_id, candidate)
-        forward_namespace = namespace_by_relationship.get(relationship_id)
-        qualified = f"{forward_namespace}:{raw_name}" if forward_namespace is not None else None
-        if qualified is not None and qualified not in claimed:
-            inverse_by_id[relationship_id] = qualified
-            claimed.add(qualified)
-            continue
-        synthetic = _synthetic_inverse_relationship_id(relationship_id)
-        logger.warning(
-            "No unique inverse relationship for %r (inverse %r already claimed); using %r",
-            relationship_id,
-            candidate,
-            synthetic,
-        )
-        inverse_by_id[relationship_id] = synthetic
-        claimed.add(synthetic)
-    return inverse_by_id
-
-
-def _synthetic_inverse_relationship_id(relationship_id: str) -> str:
-    """Deterministic unique inverse id, used when the address space publishes none."""
-    return f"inverseOf_{relationship_id}"

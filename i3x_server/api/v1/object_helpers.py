@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from i3x_server.api.v1.contracts import (
     Namespace,
@@ -37,7 +37,6 @@ from i3x_server.domain.utils import (
     namespace_uri_from_expanded_node_id,
     normalize_namespace_uri,
 )
-from i3x_server.model.revision import model_revision
 from i3x_server.schemas.i3x import ModelNode
 from i3x_server.schemas.objecttype_schema import build_object_type_schema
 from i3x_server.schemas.state import BuildResult
@@ -181,140 +180,42 @@ def _find_model_node(model: BuildResult, element_id: str) -> ModelNode | None:
 
 
 def _parent_id_for_node(model: BuildResult, node_id: str) -> str | None:
-    """Hierarchy parent of a node.
-
-    Roots have no parent, and an asset or event source in the hierarchy plane is a top-level node
-    even when it appears in the ordinary children map.
-    """
-    if node_id in model.root_ids:
-        return None
-
-    raw_hierarchy_parent_by_id = getattr(model, "hierarchy_parent_by_id", None)
-    if isinstance(raw_hierarchy_parent_by_id, dict):
-        if node_id in raw_hierarchy_parent_by_id:
-            indexed_parent = raw_hierarchy_parent_by_id.get(node_id)
-            if isinstance(indexed_parent, str):
-                return indexed_parent
-        else:
-            node = model.nodes_by_id.get(node_id)
-            if node and node.kind in {"asset", "eventSource"}:
-                return None
-
-    raw_parent_by_id = getattr(model, "parent_by_id", None)
-    if isinstance(raw_parent_by_id, dict):
-        indexed_parent = raw_parent_by_id.get(node_id)
-        if isinstance(indexed_parent, str):
-            return indexed_parent
-
-    return _reverse_parent_index(model).get(node_id)
-
-
-def _reverse_parent_index(model: BuildResult) -> dict[str, str]:
-    """child id -> first parent listing it (hierarchy children first, then children_by_id).
-
-    The model owns its cached index so discarded models are not retained by a global cache.
-    """
-    raw_hierarchy_children_by_id = getattr(model, "hierarchy_children_by_id", None)
-    hierarchy_children_by_id = raw_hierarchy_children_by_id if isinstance(raw_hierarchy_children_by_id, dict) else {}
-    # The content revision is part of the fingerprint: two rebuilds with the same number of parents
-    # and children can list *different* parents (a child moves between parents), and a length-only
-    # fingerprint would keep serving the stale index. The plane sizes additionally catch in-place
-    # mutations of an already-revisioned model, which is not a supported way to change content.
-    fingerprint = (model_revision(model), len(hierarchy_children_by_id), len(model.children_by_id))
-    cached = model._reverse_parent_index_cache
-    if cached is not None and cached[0] == fingerprint:
-        return cached[1]
-
-    index: dict[str, str] = {}
-    for parent_id, child_ids in hierarchy_children_by_id.items():
-        if not isinstance(parent_id, str) or not isinstance(child_ids, list):
-            continue
-        for child_id in child_ids:
-            if isinstance(child_id, str):
-                index.setdefault(child_id, parent_id)
-    for parent_id, child_ids in model.children_by_id.items():
-        for child_id in child_ids:
-            if isinstance(child_id, str):
-                index.setdefault(child_id, parent_id)
-
-    model._reverse_parent_index_cache = (fingerprint, index)
-    return index
+    """Return only the native i3X hierarchy parent; source browse and composition are separate."""
+    return model.hierarchy_parent_by_id.get(node_id)
 
 
 def _hierarchy_children_for_node(model: BuildResult, node: ModelNode) -> list[str]:
-    """Children in the hierarchy plane; the ordinary children map is the fallback."""
-    raw_hierarchy_children_by_id = getattr(model, "hierarchy_children_by_id", None)
-    if isinstance(raw_hierarchy_children_by_id, dict) and node.id in raw_hierarchy_children_by_id:
-        children = raw_hierarchy_children_by_id.get(node.id, [])
-        if isinstance(children, list):
-            return [child_id for child_id in children if isinstance(child_id, str)]
-
-    return [
-        child_id
-        for child_id in model.children_by_id.get(node.id, [])
-        if (model.nodes_by_id.get(child_id) is not None and model.nodes_by_id[child_id].kind != "property")
-    ]
+    """Children in the native i3X hierarchy plane."""
+    return list(model.hierarchy_children_by_id.get(node.id, []))
 
 
 def _composition_children_for_node(model: BuildResult, node: ModelNode) -> list[str]:
     """Children in the composition plane, i.e. the properties a node is composed of."""
-    raw_composition_children_by_id = getattr(model, "composition_children_by_id", None)
-    if isinstance(raw_composition_children_by_id, dict) and node.id in raw_composition_children_by_id:
-        children = raw_composition_children_by_id.get(node.id, [])
-        if isinstance(children, list):
-            return [child_id for child_id in children if isinstance(child_id, str)]
-
-    return [
-        child_id
-        for child_id in model.children_by_id.get(node.id, [])
-        if (model.nodes_by_id.get(child_id) is not None and model.nodes_by_id[child_id].kind == "property")
-    ]
+    return list(model.composition_children_by_id.get(node.id, []))
 
 
 def _relationships_for_node(model: BuildResult, node: ModelNode) -> dict[str, list[str]]:
-    """Relationship targets for a node: the declared map when present, else the derived one."""
-    raw_relationships_by_id = getattr(model, "relationships_by_id", None)
-    if isinstance(raw_relationships_by_id, dict):
-        raw_for_node = raw_relationships_by_id.get(node.id)
-        if isinstance(raw_for_node, dict) and raw_for_node:
-            normalized: dict[str, list[str]] = {}
-            for relationship_name, targets in raw_for_node.items():
-                if not isinstance(relationship_name, str):
-                    continue
-                if isinstance(targets, list):
-                    normalized_targets = [item for item in targets if isinstance(item, str)]
-                elif isinstance(targets, str):
-                    normalized_targets = [targets]
-                else:
-                    normalized_targets = []
-                if normalized_targets:
-                    normalized[relationship_name] = normalized_targets
-            if normalized:
-                return normalized
-
-    parent_id = _parent_id_for_node(model, node.id)
+    """Merge the three explicit projections for this response; no cached mixed map is authoritative."""
     relationships: dict[str, list[str]] = {}
-    if parent_id is not None:
-        relationships["HasParent"] = [parent_id]
-    hierarchy_children = _hierarchy_children_for_node(model, node)
+    hierarchy_parent = model.i3x_hierarchy_relationships.get("HasParent", {}).get(node.id, [])
+    if hierarchy_parent:
+        relationships["HasParent"] = hierarchy_parent
+    hierarchy_children = model.i3x_hierarchy_relationships.get("HasChildren", {}).get(node.id, [])
     if hierarchy_children:
         relationships["HasChildren"] = hierarchy_children
-    composition_children = _composition_children_for_node(model, node)
+    composition_parent = model.i3x_composition_relationships.get("ComponentOf", {}).get(node.id, [])
+    if composition_parent:
+        relationships["ComponentOf"] = composition_parent
+    composition_children = model.i3x_composition_relationships.get("HasComponent", {}).get(node.id, [])
     if composition_children:
         relationships["HasComponent"] = composition_children
+    for relationship_id, target_id in model.graph_related_by_id.get(node.id, []):
+        relationships.setdefault(relationship_id, []).append(target_id)
     return relationships
 
 
-def _relationship_type_to_parent(node: ModelNode) -> RelationshipType:
-    """Reverse of ``HasChildren``: a property hangs off its owner as ``ComponentOf``."""
-    if node.kind == "property":
-        return RelationshipType(
-            elementId="ComponentOf",
-            displayName="ComponentOf",
-            namespaceUri=I3X_NAMESPACE_URI,
-            relationshipId="ComponentOf",
-            reverseOf="HasComponent",
-        )
+def _hierarchy_parent_relationship_type() -> RelationshipType:
+    """Native hierarchy relationship; node kind does not change its semantics."""
     return RelationshipType(
         elementId="HasParent",
         displayName="HasParent",
@@ -324,7 +225,7 @@ def _relationship_type_to_parent(node: ModelNode) -> RelationshipType:
     )
 
 
-def _relationship_type_for_name(name: str, node: ModelNode) -> RelationshipType:
+def _relationship_type_for_name(name: str, node: ModelNode, model: BuildResult | None = None) -> RelationshipType:
     """Relationship type for a name in the i3X vocabulary; unknown names pass through as-is."""
     if name == "HasChildren":
         return RelationshipType(
@@ -335,7 +236,7 @@ def _relationship_type_for_name(name: str, node: ModelNode) -> RelationshipType:
             reverseOf="HasParent",
         )
     if name == "HasParent":
-        return _relationship_type_to_parent(node)
+        return _hierarchy_parent_relationship_type()
     if name == "HasComponent":
         return RelationshipType(
             elementId="HasComponent",
@@ -351,6 +252,14 @@ def _relationship_type_for_name(name: str, node: ModelNode) -> RelationshipType:
             namespaceUri=I3X_NAMESPACE_URI,
             relationshipId="ComponentOf",
             reverseOf="HasComponent",
+        )
+    if model is not None and name in model.graph_relationship_namespace_by_id:
+        return RelationshipType(
+            elementId=name,
+            displayName=model.graph_relationship_display_name_by_id.get(name, name),
+            namespaceUri=model.graph_relationship_namespace_by_id[name],
+            relationshipId=model.graph_relationship_browse_name_by_id.get(name, name),
+            reverseOf=model.graph_relationship_inverse_by_id.get(name, ""),
         )
     return RelationshipType(
         elementId=name,
@@ -385,15 +294,7 @@ def _build_object_instance_metadata(
     type_namespace_uri: str | None,
     source_type_id_expanded: str,
 ) -> ObjectInstanceMetadata | None:
-    """Metadata block of an object instance: relationships, composition parent, description."""
-    relationships: dict[str, Any] = {}
-    normalized_relationships = _relationships_for_node(model, node)
-    for relationship_name, targets in normalized_relationships.items():
-        if relationship_name == "HasParent":
-            relationships[relationship_name] = targets[0]
-        else:
-            relationships[relationship_name] = targets
-
+    """Metadata block for non-edge information; relationship navigation uses explicit projections."""
     composition_parent_id: str | None = None
     raw_composition_parent_by_id = getattr(model, "composition_parent_by_id", None)
     if isinstance(raw_composition_parent_by_id, dict):
@@ -410,7 +311,6 @@ def _build_object_instance_metadata(
         sourceTypeId=source_type_id_expanded,
         description=description,
         compositionParentId=composition_parent_id,
-        relationships=relationships,
     )
 
 
@@ -571,14 +471,53 @@ def _build_related_objects_for_node(
     namespace_infos: list[OpcUaNamespaceInfo],
     object_type_element_ids_by_node_id: dict[str, str],
     object_type_element_ids_by_source_type: dict[str, str],
+    relationship_plane_filter: str | None = None,
+    include_unresolved: bool = False,
 ) -> list[RelatedObjectResult]:
     """Objects related to a node, optionally narrowed to one relationship type."""
     related: list[RelatedObjectResult] = []
-    relationship_map = _relationships_for_node(model, node)
+    if relationship_plane_filter == "opcuaGraph":
+        relationship_map: dict[str, list[str]] = {}
+        for relationship_id, target_id in model.graph_related_by_id.get(node.id, []):
+            relationship_map.setdefault(relationship_id, []).append(target_id)
+    elif relationship_plane_filter == "hierarchy":
+        outgoing = model.i3x_hierarchy_relationships.get("HasChildren", {}).get(node.id, [])
+        incoming = model.i3x_hierarchy_relationships.get("HasParent", {}).get(node.id, [])
+        relationship_map = {}
+        if outgoing:
+            relationship_map["HasChildren"] = outgoing
+        if incoming:
+            relationship_map["HasParent"] = incoming
+    elif relationship_plane_filter == "composition":
+        outgoing = model.i3x_composition_relationships.get("HasComponent", {}).get(node.id, [])
+        incoming = model.i3x_composition_relationships.get("ComponentOf", {}).get(node.id, [])
+        relationship_map = {}
+        if outgoing:
+            relationship_map["HasComponent"] = outgoing
+        if incoming:
+            relationship_map["ComponentOf"] = incoming
+    else:
+        relationship_map = _relationships_for_node(model, node)
     for relationship_name, target_ids in relationship_map.items():
-        relationship = _relationship_type_for_name(relationship_name, node)
+        is_graph_relationship = (
+            relationship_plane_filter == "opcuaGraph" or relationship_name in model.graph_relationship_names
+        )
+        if (
+            is_graph_relationship
+            and not model.graph_relationship_namespace_by_id.get(relationship_name)
+            and not include_unresolved
+        ):
+            continue
+        relationship = _relationship_type_for_name(relationship_name, node, model)
         if relationship_type_filter is not None and relationship.elementId != relationship_type_filter:
             continue
+        relationship_plane: Literal["opcuaGraph", "hierarchy", "composition"]
+        if is_graph_relationship:
+            relationship_plane = "opcuaGraph"
+        elif relationship_plane_filter == "hierarchy" or relationship_name in {"HasParent", "HasChildren"}:
+            relationship_plane = "hierarchy"
+        else:
+            relationship_plane = "composition"
         for target_id in target_ids:
             target = model.nodes_by_id.get(target_id)
             if target is None:
@@ -586,6 +525,7 @@ def _build_related_objects_for_node(
             related.append(
                 RelatedObjectResult(
                     sourceRelationship=relationship.elementId,
+                    relationshipPlane=relationship_plane,
                     object=_to_object_instance(
                         model,
                         target,
@@ -596,4 +536,44 @@ def _build_related_objects_for_node(
                     ),
                 )
             )
+    if include_unresolved and relationship_plane_filter in (None, "opcuaGraph"):
+        source_expanded_id = node.metadata.get("expandedNodeId")
+        if not isinstance(source_expanded_id, str):
+            source_expanded_id = next(
+                (
+                    expanded_id
+                    for expanded_id, element_id in model.element_id_by_expanded_node_id.items()
+                    if element_id == node.id
+                ),
+                None,
+            )
+        if source_expanded_id is not None:
+            for edge in model.opcua_graph_edges:
+                if edge.expanded_source_node_id == source_expanded_id:
+                    target_expanded_id = edge.expanded_target_node_id
+                    relationship_id = edge.expanded_reference_type_id
+                    target_node_id = edge.target_node_id
+                elif edge.expanded_target_node_id == source_expanded_id:
+                    target_expanded_id = edge.expanded_source_node_id
+                    relationship_id = model.graph_relationship_inverse_by_id.get(
+                        edge.expanded_reference_type_id,
+                        "",
+                    )
+                    target_node_id = edge.source_node_id
+                else:
+                    continue
+                if not relationship_id or target_expanded_id in model.element_id_by_expanded_node_id:
+                    continue
+                if not model.graph_relationship_namespace_by_id.get(relationship_id) and not include_unresolved:
+                    continue
+                if relationship_type_filter is not None and relationship_id != relationship_type_filter:
+                    continue
+                related.append(
+                    RelatedObjectResult(
+                        sourceRelationship=relationship_id,
+                        relationshipPlane="opcuaGraph",
+                        object=None,
+                        targetNodeId=target_node_id,
+                    )
+                )
     return related

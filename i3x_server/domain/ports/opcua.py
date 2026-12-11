@@ -94,12 +94,14 @@ class OpcUaDataTypeSchemaMetadata:
 
 @dataclass(slots=True)
 class OpcUaReferenceInfo:
+    """One original OPC UA ReferenceDescription observed from a browsed node."""
+
     target_node_id: str
     reference_type_id: str
     reference_browse_name: str
-    # ``ReferenceType.InverseName`` attribute as published by the address space (OPC UA Part 3);
-    # ``None`` when the server does not expose the attribute.
     reference_inverse_name: str | None = None
+    # ``ReferenceDescription.IsForward`` relative to the node used for browsing.
+    is_forward: bool = True
 
 
 @dataclass(frozen=True, slots=True)

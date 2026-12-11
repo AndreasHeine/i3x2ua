@@ -8,7 +8,7 @@ relationship types, and objects).
 from __future__ import annotations
 
 import logging
-from collections import Counter
+import re
 from typing import Any
 
 from i3x_server.application.errors import ApplicationServiceError
@@ -19,9 +19,10 @@ from i3x_server.domain.utils import (
     display_name_for_uri,
     namespace_display_name,
     normalize_namespace_uri,
+    synthetic_opcua_inverse_id,
+    synthetic_opcua_inverse_name,
 )
 from i3x_server.logging_format import log_upstream_failure
-from i3x_server.model.mapper import classify_opcua_reference
 from i3x_server.schemas.state import BuildResult
 from i3x_server.version import get_server_version
 
@@ -139,8 +140,8 @@ def _build_server_info(
     )
 
 
-def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str, str]]:
-    items = [
+def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = [
         {
             "elementId": "HasParent",
             "displayName": "HasParent",
@@ -176,211 +177,124 @@ def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str,
     graph_names = getattr(model, "graph_relationship_names", None) or set()
     inverse_by_id = getattr(model, "graph_relationship_inverse_by_id", None) or {}
     existing = {item["elementId"] for item in items}
-    graph_names = {name for name in graph_names if name not in existing}
+    graph_names = {
+        name for name in graph_names if name not in existing and model.graph_relationship_namespace_by_id.get(name)
+    }
     emitted = set(existing)
     for name in sorted(graph_names):
+        if name in emitted:
+            continue
         namespace_uri = model.graph_relationship_namespace_by_id[name]
         display_name = model.graph_relationship_display_name_by_id.get(name, name)
-        # Prefer the inverse the address space actually models: the natural relationship name of the
-        # opposite direction (e.g. `MonitoredBy`) or the reference type's `InverseName` attribute
-        # (e.g. `NotifierOf`); `inverseOf_<name>` is only invented when the source defines neither
-        # (spec :397 requires one).
-        reverse_name = inverse_by_id.get(name) or f"inverseOf_{name}"
-        if reverse_name.startswith("inverseOf_"):
-            reverse_display = f"inverseOf_{display_name}"
-        else:
-            reverse_display = model.graph_relationship_display_name_by_id.get(
-                reverse_name, reverse_name.rsplit(":", 1)[-1]
-            )
-        relationship_id = name.rsplit(";", 1)[-1].split("=", 1)[-1] if name.startswith("nsu=") else name
+        browse_name = model.graph_relationship_browse_name_by_id.get(name, name)
+        reverse_name = inverse_by_id.get(name, name)
         items.append(
             {
                 "elementId": name,
                 "displayName": display_name,
                 "namespaceUri": namespace_uri,
-                "relationshipId": relationship_id,
+                "relationshipId": browse_name,
                 "reverseOf": reverse_name,
             }
         )
         emitted.add(name)
-        if reverse_name in graph_names or reverse_name in emitted:
-            # The reverse is a registered relationship itself, or was already emitted as the
-            # reverse of another forward; a second record would duplicate the elementId and leave
-            # a dangling `reverseOf` chain.
-            continue
-        inverse_relationship_id = (
-            reverse_name.rsplit(";", 1)[-1].split("=", 1)[-1]
-            if reverse_name.startswith("nsu=")
-            else reverse_name
-        )
-        items.append(
-            {
-                "elementId": reverse_name,
-                "displayName": reverse_display,
-                "namespaceUri": namespace_uri,
-                "relationshipId": inverse_relationship_id,
-                "reverseOf": name,
-            }
-        )
-        emitted.add(reverse_name)
     return items
 
 
 def _catalog_relationship_type_items(
-    items: list[dict[str, str]],
+    items: list[dict[str, Any]],
     reference_types: list[OpcUaReferenceTypeInfo],
-) -> list[dict[str, str]]:
-    """Append unused, concrete graph ReferenceTypes with a registered reverse relationship."""
-    reserved_names = {"HasParent", "HasChildren", "HasComponent", "ComponentOf", "OrganizedBy"}
-    base_by_key: dict[tuple[str, str], dict[str, str]] = {}
-    for item in items:
-        # Synthetic inverses and reserved i3X relationships are registry entries, not
-        # declarations of an OPC UA ReferenceType with the same BrowseName.
-        if item["elementId"].startswith("inverseOf_") or item["elementId"] in reserved_names:
-            continue
-        base_by_key.setdefault((item["namespaceUri"], item["relationshipId"]), item)
+) -> list[dict[str, Any]]:
+    """Add declared ReferenceTypes and registered synthetic inverses using canonical IDs."""
 
-    reference_types_by_key: dict[tuple[str, str], OpcUaReferenceTypeInfo] = {}
-    ambiguous_keys: set[tuple[str, str]] = set()
-    for reference_type in reference_types:
-        namespace_uri = reference_type.namespace_uri
-        name = reference_type.browse_name
-        if not namespace_uri or not name or reference_type.is_abstract is not False:
-            continue
-        relationship_class = classify_opcua_reference(
-            reference_type_node_id=reference_type.node_id,
-            reference_browse_name=name,
-            supertype_browse_names=list(reference_type.supertype_browse_names),
+    def canonical_id(reference_type: OpcUaReferenceTypeInfo) -> str | None:
+        candidate = getattr(reference_type, "expanded_node_id", None)
+        if isinstance(candidate, str) and candidate.startswith("nsu="):
+            return candidate
+        node_identifier = reference_type.node_id.split(";", 1)[-1]
+        if reference_type.namespace_uri and re.fullmatch(r"[isgb]=.+", node_identifier, flags=re.IGNORECASE):
+            return f"nsu={reference_type.namespace_uri};{node_identifier}"
+        logger.warning(
+            "Skipping OPC UA ReferenceType without canonical NodeId namespace_uri=%s browse_name=%s",
+            reference_type.namespace_uri,
+            reference_type.browse_name,
         )
-        if relationship_class != "graph":
-            continue
-        key = (namespace_uri, name)
-        if key in reference_types_by_key:
-            ambiguous_keys.add(key)
-            continue
-        reference_types_by_key[key] = reference_type
-    for key in ambiguous_keys:
-        logger.warning("Skipping ambiguous OPC UA ReferenceType BrowseName namespace_uri=%s browse_name=%s", *key)
-        reference_types_by_key.pop(key, None)
+        return None
 
-    declaration_by_key = dict(reference_types_by_key)
-    catalog_by_key: dict[tuple[str, str], OpcUaReferenceTypeInfo] = {}
-    for key, reference_type in reference_types_by_key.items():
-        existing = base_by_key.get(key)
-        if existing is None:
-            catalog_by_key[key] = reference_type
-            continue
-        # An observed graph type keeps the canonical OPC UA elementId, but uses the
-        # source's human-readable DisplayName and unqualified BrowseName member.
-        existing["displayName"] = reference_type.display_name or reference_type.browse_name
-        existing["relationshipId"] = reference_type.browse_name
-
-    if not catalog_by_key:
-        return items
-
-    name_counts = Counter(item["relationshipId"] for item in items)
-    name_counts.update(name for _, name in catalog_by_key)
-    claimed_ids = {item["elementId"] for item in items}
-    id_by_key = {key: item["elementId"] for key, item in base_by_key.items()}
-
-    def allocate_id(name: str, namespace_uri: str, *, reference_type: OpcUaReferenceTypeInfo) -> str | None:
-        del name, namespace_uri
-        expanded_reference_type_id = getattr(reference_type, "expanded_node_id", None)
-        candidate = expanded_reference_type_id or reference_type.node_id
-        if not isinstance(candidate, str) or not candidate:
-            logger.warning("Skipping relationship type with no OPC UA NodeId browse_name=%s", reference_type.browse_name)
-            return None
-        if candidate in claimed_ids:
-            logger.warning("Skipping duplicate OPC UA relationship type id=%s", candidate)
-            return None
-        claimed_ids.add(candidate)
-        return candidate
-
-    new_keys = [key for key in sorted(catalog_by_key) if key not in id_by_key]
-    for key in new_keys:
-        namespace_uri, name = key
-        reference_type = catalog_by_key[key]
-        relationship_id = allocate_id(name, namespace_uri, reference_type=reference_type)
-        if relationship_id is not None:
-            id_by_key[key] = relationship_id
-
-    additions: list[dict[str, str]] = []
-    emitted_ids = set(claimed_ids)
-    for key in new_keys:
-        reference_type = catalog_by_key[key]
-        forward_id = id_by_key.get(key)
-        if forward_id is None:
-            continue
-        namespace_uri, browse_name = key
-        inverse_name = reference_type.inverse_name or ""
-        inverse_key = (namespace_uri, inverse_name)
-        inverse_type = declaration_by_key.get(inverse_key)
-        reverse_id: str | None = None
-        if inverse_type is not None and inverse_type.inverse_name == browse_name:
-            reverse_id = id_by_key.get(inverse_key)
-        elif inverse_key in base_by_key:
-            existing_inverse = base_by_key[inverse_key]
-            if existing_inverse["reverseOf"] == forward_id:
-                reverse_id = existing_inverse["elementId"]
-        elif (
-            inverse_name
-            and inverse_name != browse_name
-            and inverse_name not in reserved_names
-            and not inverse_name.startswith("inverseOf_")
-            and inverse_key not in catalog_by_key
-        ):
-            inverse_reference_type = inverse_type
-            if inverse_reference_type is not None:
-                reverse_id = id_by_key.get(inverse_key)
-                if reverse_id is None:
-                    reverse_id = allocate_id(
-                        inverse_name,
-                        namespace_uri,
-                        reference_type=inverse_reference_type,
-                    )
-                    if reverse_id is not None:
-                        id_by_key[inverse_key] = reverse_id
-            else:
-                reverse_id = f"inverseOf_{forward_id}"
-            if reverse_id is not None:
-                reverse_display_name = inverse_name
-                additions.append(
-                    {
-                        "elementId": reverse_id,
-                        "displayName": reverse_display_name,
-                        "namespaceUri": namespace_uri,
-                        "relationshipId": inverse_name,
-                        "reverseOf": forward_id,
-                    }
-                )
-                emitted_ids.add(reverse_id)
-        if reverse_id is None or reverse_id == forward_id:
-            reverse_id = f"inverseOf_{forward_id}"
-            if reverse_id in emitted_ids:
-                reverse_id = f"{namespace_uri}:{reverse_id}"
-            if reverse_id in emitted_ids:
-                logger.warning("Could not allocate inverse for OPC UA ReferenceType %s", reference_type.node_id)
-                continue
-            emitted_ids.add(reverse_id)
-            additions.append(
-                {
-                    "elementId": reverse_id,
-                    "displayName": f"inverseOf_{reference_type.display_name}",
-                    "namespaceUri": namespace_uri,
-                    "relationshipId": f"inverseOf_{browse_name}",
-                    "reverseOf": forward_id,
-                }
-            )
-        additions.append(
-            {
-                "elementId": forward_id,
-                "displayName": reference_type.display_name,
-                "namespaceUri": namespace_uri,
-                "relationshipId": browse_name,
-                "reverseOf": reverse_id,
+    declarations_by_id = {
+        relationship_id: reference_type
+        for reference_type in reference_types
+        if reference_type.namespace_uri
+        and reference_type.browse_name
+        and (relationship_id := canonical_id(reference_type)) is not None
+    }
+    items_by_id = {item["elementId"]: item for item in items}
+    inverse_id_by_id: dict[str, str] = {}
+    synthetic_source_by_id: dict[str, str] = {}
+    for relationship_id, reference_type in declarations_by_id.items():
+        inverse_name = reference_type.inverse_name
+        inverse_candidates = {
+            candidate_id
+            for candidate_id, candidate in declarations_by_id.items()
+            if candidate_id != relationship_id
+            and candidate.browse_name == inverse_name
+            and candidate.inverse_name == reference_type.browse_name
+        }
+        inverse_id = relationship_id
+        if len(inverse_candidates) == 1:
+            inverse_id = next(iter(inverse_candidates))
+            inverse_type = declarations_by_id[inverse_id]
+            reciprocal_candidates = {
+                candidate_id
+                for candidate_id, candidate in declarations_by_id.items()
+                if candidate.browse_name == inverse_type.inverse_name
+                and candidate.inverse_name == inverse_type.browse_name
             }
-        )
-    return [*items, *additions]
+            if reciprocal_candidates != {relationship_id}:
+                inverse_id = relationship_id
+        if inverse_id == relationship_id:
+            inverse_id = synthetic_opcua_inverse_id(relationship_id)
+            synthetic_source_by_id[inverse_id] = relationship_id
+        inverse_id_by_id[relationship_id] = inverse_id
+        inverse_id_by_id[inverse_id] = relationship_id
+
+    included_ids = {
+        relationship_id
+        for relationship_id, reference_type in declarations_by_id.items()
+        if reference_type.is_abstract is False
+    }
+    included_ids.update(relationship_id for relationship_id in items_by_id if relationship_id in declarations_by_id)
+    for relationship_id in tuple(included_ids):
+        included_ids.add(inverse_id_by_id[relationship_id])
+
+    for relationship_id in sorted(included_ids):
+        item = items_by_id.get(relationship_id)
+        declared_type = declarations_by_id.get(relationship_id)
+        if declared_type is not None:
+            item_data = {
+                "elementId": relationship_id,
+                "displayName": declared_type.display_name or declared_type.browse_name,
+                "namespaceUri": declared_type.namespace_uri,
+                "relationshipId": declared_type.browse_name,
+                "reverseOf": inverse_id_by_id[relationship_id],
+            }
+        else:
+            forward_id = synthetic_source_by_id[relationship_id]
+            forward_type = declarations_by_id[forward_id]
+            inverse_name = synthetic_opcua_inverse_name(forward_type.browse_name, forward_type.inverse_name)
+            item_data = {
+                "elementId": relationship_id,
+                "displayName": inverse_name,
+                "namespaceUri": forward_type.namespace_uri,
+                "relationshipId": inverse_name,
+                "reverseOf": forward_id,
+            }
+        if item is None:
+            items.append(item_data)
+            items_by_id[relationship_id] = item_data
+        else:
+            item.update(item_data)
+    return items
 
 
 class ModelQueryService:

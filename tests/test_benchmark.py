@@ -48,7 +48,7 @@ def benchmark_server() -> Iterator[tuple[str, list[tuple[str, dict[str, Any]]]]]
                                 "displayName": "Root",
                                 "typeElementId": "type",
                                 "isComposition": True,
-                                "metadata": {"relationships": {"HasComponent": ["property"]}},
+                                "metadata": None,
                             }
                         ],
                     }
@@ -59,6 +59,35 @@ def benchmark_server() -> Iterator[tuple[str, list[tuple[str, dict[str, Any]]]]]
             requests.append((self.path, body))
             if self.path.endswith("/subscriptions"):
                 self.respond({"success": True, "result": {"subscriptionId": "sub-1"}})
+            elif self.path.endswith("/objects/related"):
+                self.respond(
+                    {
+                        "success": True,
+                        "results": [
+                            {
+                                "success": True,
+                                "elementId": element_id,
+                                "result": (
+                                    [
+                                        {
+                                            "sourceRelationship": "HasComponent",
+                                            "relationshipPlane": "composition",
+                                            "object": {
+                                                "elementId": "property",
+                                                "displayName": "property",
+                                                "typeElementId": "type",
+                                                "isComposition": False,
+                                            },
+                                        }
+                                    ]
+                                    if element_id == "root"
+                                    else []
+                                ),
+                            }
+                            for element_id in body.get("elementIds", [])
+                        ],
+                    }
+                )
             elif self.path.endswith("/subscriptions/sync"):
                 self.respond(
                     {
@@ -257,6 +286,7 @@ def test_end_to_end_discovery_polling_and_json_report(
     for name in (
         "discovery GET /info",
         "discovery GET /objects",
+        "discovery POST /objects/related",
         "discovery POST /objects/list",
         "discovery POST /objecttypes/query",
         "discovery POST /objects/value",

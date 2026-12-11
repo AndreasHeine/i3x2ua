@@ -242,14 +242,30 @@ def _model_overview_content(request: Request) -> dict[str, Any]:
             if isinstance(kind, str):
                 kind_counts[kind] = kind_counts.get(kind, 0) + 1
 
-        edge_counts: dict[str, int] = {}
-        for plane, attribute in (
-            ("hierarchy", "hierarchy_children_by_id"),
-            ("composition", "composition_children_by_id"),
-            ("graph", "graph_related_by_id"),
-        ):
-            edges_by_id = getattr(model, attribute, {})
-            edge_counts[plane] = sum(len(edges) for edges in edges_by_id.values())
+        edge_counts: dict[str, int] = {
+            "hierarchy": sum(len(edges) for edges in model.hierarchy_children_by_id.values()),
+            "composition": sum(len(edges) for edges in model.composition_children_by_id.values()),
+            "opcuaGraph": len(model.opcua_graph_edges),
+        }
+        unresolved_graph_endpoints = sum(
+            edge.expanded_source_node_id not in model.element_id_by_expanded_node_id
+            or edge.expanded_target_node_id not in model.element_id_by_expanded_node_id
+            for edge in model.opcua_graph_edges
+        )
+        semantic_decisions_by_status: dict[str, int] = {}
+        semantic_diagnostics: list[dict[str, str]] = []
+        for decision in model.i3x_semantic_decisions:
+            semantic_decisions_by_status[decision.status] = semantic_decisions_by_status.get(decision.status, 0) + 1
+            if decision.diagnostic and len(semantic_diagnostics) < 100:
+                semantic_diagnostics.append(
+                    {
+                        "sourceEdgeId": decision.source_edge_id,
+                        "plane": decision.plane,
+                        "relationshipId": decision.relationship_id,
+                        "status": decision.status,
+                        "message": decision.diagnostic,
+                    }
+                )
 
         root_summaries: list[dict[str, Any]] = []
         for root_id in root_ids:
@@ -280,7 +296,19 @@ def _model_overview_content(request: Request) -> dict[str, Any]:
                 "rootCount": len(root_summaries),
                 "elementsByKind": dict(sorted(kind_counts.items())),
                 "relationshipEdges": edge_counts,
+                "unresolvedOpcUaGraphEdges": unresolved_graph_endpoints,
+                "semanticDecisionsByStatus": dict(sorted(semantic_decisions_by_status.items())),
+                "semanticDiagnosticCount": sum(
+                    semantic_decisions_by_status.get(status, 0)
+                    for status in (
+                        "unresolved_endpoint",
+                        "rejected_conflict",
+                        "rejected_cycle",
+                        "rejected_lower_priority",
+                    )
+                ),
             },
+            "semanticDiagnostics": semantic_diagnostics,
             "roots": root_summaries,
             "navigation": (
                 "Start from a listed root or read its i3x://roots/{elementId} resource for a summary. "
@@ -308,6 +336,48 @@ def _root_resource_content(request: Request, uri: str) -> dict[str, Any]:
     if node is None:
         _raise_invalid_resource(uri)
 
+    node_metadata = getattr(node, "metadata", {})
+    expanded_root_id = node_metadata.get("expandedNodeId") if isinstance(node_metadata, dict) else None
+    if not isinstance(expanded_root_id, str):
+        expanded_root_id = next(
+            (
+                expanded_id
+                for expanded_id, element_id in model.element_id_by_expanded_node_id.items()
+                if element_id == root_id
+            ),
+            None,
+        )
+    graph_edges: list[dict[str, Any]] = []
+    if expanded_root_id is not None:
+        for edge in model.opcua_graph_edges:
+            if edge.expanded_source_node_id == expanded_root_id:
+                relationship_id = edge.expanded_reference_type_id
+                other_expanded_id = edge.expanded_target_node_id
+                other_node_id = edge.target_node_id
+            elif edge.expanded_target_node_id == expanded_root_id:
+                relationship_id = (
+                    model.graph_relationship_inverse_by_id.get(edge.expanded_reference_type_id)
+                    or edge.expanded_reference_type_id
+                )
+                other_expanded_id = edge.expanded_source_node_id
+                other_node_id = edge.source_node_id
+            else:
+                continue
+            graph_edges.append(
+                {
+                    "sourceRelationship": relationship_id,
+                    "referenceTypeId": edge.expanded_reference_type_id,
+                    "referenceTypeNamespaceUri": edge.reference_type_namespace_uri,
+                    "browseName": edge.reference_browse_name,
+                    "inverseName": edge.inverse_reference_browse_name,
+                    "targetNodeId": other_node_id,
+                    "targetExpandedNodeId": other_expanded_id,
+                    "targetElementId": model.element_id_by_expanded_node_id.get(other_expanded_id),
+                    "isUnresolved": other_expanded_id not in model.element_id_by_expanded_node_id,
+                }
+            )
+    graph_edges.sort(key=lambda edge: (edge["sourceRelationship"] or "", edge["targetExpandedNodeId"]))
+
     summary = {
         "elementId": root_id,
         "displayName": getattr(node, "name", root_id),
@@ -318,13 +388,11 @@ def _root_resource_content(request: Request, uri: str) -> dict[str, Any]:
         or getattr(node, "kind", "unknown"),
         "namespaceUri": model.namespace_uri_by_id.get(root_id),
         "relationshipCounts": {
-            plane: len(getattr(model, attribute, {}).get(root_id, []))
-            for plane, attribute in (
-                ("hierarchyChildren", "hierarchy_children_by_id"),
-                ("compositionChildren", "composition_children_by_id"),
-                ("graphRelations", "graph_related_by_id"),
-            )
+            "hierarchyChildren": len(model.hierarchy_children_by_id.get(root_id, [])),
+            "compositionChildren": len(model.composition_children_by_id.get(root_id, [])),
+            "opcuaGraphRelations": len(model.graph_related_by_id.get(root_id, [])),
         },
+        "opcuaGraphEdges": graph_edges,
         "navigation": (
             "Use getChildren or queryRelatedObjectsV1 with this elementId to explore connected elements. "
             "For values, discover exact property elementIds first; hierarchy traversal does not imply "

@@ -55,8 +55,18 @@ async def _build(nodes: list[OpcUaNodeInfo], supertypes: dict[str, list[str]] | 
     return await ModelBuilder(cast(OpcUaClientProtocol, _Client(nodes, supertypes))).build()
 
 
+def _relationship_id(model: BuildResult, member_name: str) -> str:
+    matches = [
+        relationship_id
+        for relationship_id, display_name in model.graph_relationship_display_name_by_id.items()
+        if display_name == member_name and relationship_id in model.graph_relationship_names
+    ]
+    assert len(matches) == 1, (member_name, matches)
+    return matches[0]
+
+
 @pytest.mark.asyncio
-async def test_event_source_fallback_adds_parent_and_preserves_graph_relationships() -> None:
+async def test_has_event_source_builds_hierarchy_while_has_condition_stays_graph_only() -> None:
     model = await _build(
         [
             _node(
@@ -72,22 +82,19 @@ async def test_event_source_fallback_adds_parent_and_preserves_graph_relationshi
         {"i=9006": ["NonHierarchicalReferences"]},
     )
     temperature = model.node_id_by_name["Temperature"]
+    event_source_id = _relationship_id(model, "HasEventSource")
+    condition_id = _relationship_id(model, "HasCondition")
     for name in ("LimitAlarm", "DeviationAlarm"):
         alarm = model.node_id_by_name[name]
         assert model.nodes_by_id[alarm].parent_id == temperature
         assert model.hierarchy_parent_by_id[alarm] == temperature
         assert alarm not in model.root_ids
-        assert alarm in model.hierarchy_children_by_id[temperature]
-        assert model.relationships_by_id[alarm]["HasParent"] == [temperature]
-        assert model.relationships_by_id[alarm]["EventSourceOf"] == [temperature]
-        assert model.relationships_by_id[alarm]["IsConditionOf"] == [temperature]
-        assert alarm in model.relationships_by_id[temperature]["HasChildren"]
-        assert alarm in model.relationships_by_id[temperature]["HasEventSource"]
-        assert alarm in model.relationships_by_id[temperature]["HasCondition"]
+        assert (event_source_id, alarm) in model.graph_related_by_id[temperature]
+        assert (condition_id, alarm) in model.graph_related_by_id[temperature]
 
 
 @pytest.mark.asyncio
-async def test_event_source_fallback_is_exposed_by_object_api(client: TestClient) -> None:
+async def test_event_source_edges_are_exposed_in_both_hierarchy_and_graph(client: TestClient) -> None:
     model = await _build(
         [
             _node(
@@ -112,15 +119,15 @@ async def test_event_source_fallback_is_exposed_by_object_api(client: TestClient
     related = client.post("/v1/objects/related", json={"elementIds": [temperature]})
     assert related.status_code == 200
     edges = related.json()["results"][0]["result"]
-    assert {(item["sourceRelationship"], item["object"]["elementId"]) for item in edges} == {
-        ("HasChildren", alarm),
-        ("HasEventSource", alarm),
-        ("HasCondition", alarm),
+    assert {(item["sourceRelationship"], item["relationshipPlane"], item["object"]["elementId"]) for item in edges} == {
+        ("HasChildren", "hierarchy", alarm),
+        (_relationship_id(model, "HasEventSource"), "opcuaGraph", alarm),
+        (_relationship_id(model, "HasCondition"), "opcuaGraph", alarm),
     }
 
 
 @pytest.mark.asyncio
-async def test_event_source_fallback_never_replaces_existing_parents() -> None:
+async def test_event_source_edges_do_not_replace_semantically_mapped_parents() -> None:
     model = await _build(
         [
             _node("Events", _ref("Alarm", "i=36", "HasEventSource"), _ref("Variable", "i=36", "HasEventSource")),
@@ -135,57 +142,70 @@ async def test_event_source_fallback_never_replaces_existing_parents() -> None:
     variable = model.node_id_by_name["Variable"]
     assert model.hierarchy_parent_by_id[alarm] == owner
     assert model.composition_parent_by_id[variable] == owner
-    assert variable not in model.hierarchy_parent_by_id
-    assert model.nodes_by_id[variable].parent_id == owner
-    assert model.relationships_by_id[events]["HasEventSource"] == [alarm, variable]
+    assert model.hierarchy_parent_by_id[variable] == events
+    assert model.nodes_by_id[variable].parent_id == events
+    event_source_id = _relationship_id(model, "HasEventSource")
+    assert (event_source_id, alarm) in model.graph_related_by_id[events]
+    assert (event_source_id, variable) in model.graph_related_by_id[events]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("reference_id", "name", "supertypes"),
+    ("reference_id", "name", "supertypes", "hierarchy"),
     [
-        ("ns=0;i=48", "HasNotifier", []),
-        ("nsu=http://opcfoundation.org/UA/;i=36", "HasEventSource", []),
-        ("ns=2;i=1234", "VendorEventSource", ["HasEventSource", "HierarchicalReferences"]),
+        ("ns=0;i=48", "HasNotifier", [], False),
+        ("nsu=http://opcfoundation.org/UA/;i=36", "HasEventSource", [], True),
+        ("ns=2;i=1234", "VendorEventSource", ["HasEventSource", "HierarchicalReferences"], True),
     ],
 )
-async def test_event_source_fallback_includes_notifier_and_subtypes(
-    reference_id: str, name: str, supertypes: list[str]
+async def test_event_source_family_references_remain_original_graph_edges(
+    reference_id: str, name: str, supertypes: list[str], hierarchy: bool
 ) -> None:
     model = await _build(
         [_node("Source", _ref("Target", reference_id, name)), _node("Target")], {reference_id: supertypes}
     )
     source = model.node_id_by_name["Source"]
     target = model.node_id_by_name["Target"]
-    assert model.hierarchy_parent_by_id[target] == source
-    assert model.relationships_by_id[source][name] == [target]
+    relationship_id = _relationship_id(model, name)
+    if hierarchy:
+        assert model.hierarchy_parent_by_id[target] == source
+        assert model.nodes_by_id[target].parent_id == source
+    else:
+        assert target not in model.hierarchy_parent_by_id
+    assert (relationship_id, target) in model.graph_related_by_id[source]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("reference_id", "name", "supertypes"),
+    ("reference_id", "name", "supertypes", "hierarchy"),
     [
-        ("i=9006", "HasCondition", ["NonHierarchicalReferences"]),
-        ("ns=2;i=1234", "HasEventSource", []),
-        ("ns=2;i=1234", "HasEventSource", ["HasEventSource", "HierarchicalReferences"]),
-        ("ns=2;i=1234", "VendorLink", ["VendorLink", "HasEventSource"]),
-        ("ns=2;i=1234", "VendorLink", ["HasEventSource", "NonHierarchicalReferences", "HierarchicalReferences"]),
+        ("i=9006", "HasCondition", ["NonHierarchicalReferences"], False),
+        ("ns=2;i=1234", "HasEventSource", [], True),
+        ("ns=2;i=1234", "HasEventSource", ["HasEventSource", "HierarchicalReferences"], True),
+        ("ns=2;i=1234", "VendorLink", ["VendorLink", "HasEventSource"], True),
+        ("ns=2;i=1234", "VendorLink", ["HasEventSource", "NonHierarchicalReferences", "HierarchicalReferences"], False),
     ],
 )
-async def test_event_source_fallback_does_not_promote_unrelated_or_ambiguous_graph_links(
-    reference_id: str, name: str, supertypes: list[str]
+async def test_event_source_classification_respects_hierarchy_and_nonhierarchical_ancestry(
+    reference_id: str, name: str, supertypes: list[str], hierarchy: bool
 ) -> None:
     model = await _build(
         [_node("Source", _ref("Target", reference_id, name)), _node("Target")], {reference_id: supertypes}
     )
+    source = model.node_id_by_name["Source"]
     target = model.node_id_by_name["Target"]
-    assert model.nodes_by_id[target].parent_id is None
-    assert target in model.root_ids
-    assert target not in model.hierarchy_parent_by_id
+    if hierarchy:
+        assert model.nodes_by_id[target].parent_id == source
+        assert target not in model.root_ids
+        assert model.hierarchy_parent_by_id[target] == source
+    else:
+        assert model.nodes_by_id[target].parent_id is None
+        assert target in model.root_ids
+        assert target not in model.hierarchy_parent_by_id
 
 
 @pytest.mark.asyncio
-async def test_event_source_fallback_is_deterministic_for_multiple_sources() -> None:
+async def test_event_source_graph_is_preserved_for_multiple_sources() -> None:
     nodes = [
         _node("SourceB", _ref("Target", "i=36", "HasEventSource")),
         _node("SourceA", _ref("Target", "i=36", "HasEventSource")),
@@ -194,15 +214,17 @@ async def test_event_source_fallback_is_deterministic_for_multiple_sources() -> 
     first = await _build(nodes)
     second = await _build(list(reversed(nodes)))
     target = first.node_id_by_name["Target"]
-    parent = first.hierarchy_parent_by_id[target]
-    assert parent in {first.node_id_by_name["SourceA"], first.node_id_by_name["SourceB"]}
-    assert second.hierarchy_parent_by_id[target] == parent
-    assert first.relationships_by_id[first.node_id_by_name["SourceA"]]["HasEventSource"] == [target]
-    assert first.relationships_by_id[first.node_id_by_name["SourceB"]]["HasEventSource"] == [target]
+    relationship_id = _relationship_id(first, "HasEventSource")
+    source_a = first.node_id_by_name["SourceA"]
+    source_b = first.node_id_by_name["SourceB"]
+    assert target not in first.hierarchy_parent_by_id
+    assert (relationship_id, target) in first.graph_related_by_id[source_a]
+    assert (relationship_id, target) in first.graph_related_by_id[source_b]
+    assert set(first.opcua_graph_edges) == set(second.opcua_graph_edges)
 
 
 @pytest.mark.asyncio
-async def test_event_source_fallback_skips_cycle_and_tries_next_candidate() -> None:
+async def test_event_source_edges_do_not_create_structural_cycles() -> None:
     nodes = [
         _node("A", _ref("B", "i=36", "HasEventSource")),
         _node("B", _ref("A", "i=47", "HasComponent")),
@@ -210,13 +232,15 @@ async def test_event_source_fallback_skips_cycle_and_tries_next_candidate() -> N
     ]
     model = await _build(nodes)
     a, b, c = (model.node_id_by_name[name] for name in ("A", "B", "C"))
+    event_source_id = _relationship_id(model, "HasEventSource")
     assert model.hierarchy_parent_by_id[a] == b
-    assert model.hierarchy_parent_by_id[b] == c
-    assert model.relationships_by_id[a]["HasEventSource"] == [b]
+    assert b not in model.hierarchy_parent_by_id
+    assert (event_source_id, b) in model.graph_related_by_id[a]
+    assert (event_source_id, b) in model.graph_related_by_id[c]
 
 
 @pytest.mark.asyncio
-async def test_event_source_fallback_does_not_create_cycle_through_composition() -> None:
+async def test_event_source_hierarchy_rejects_composition_that_would_create_cycle() -> None:
     model = await _build(
         [
             _node("A", _ref("B", "i=46", "HasProperty")),
@@ -224,13 +248,19 @@ async def test_event_source_fallback_does_not_create_cycle_through_composition()
         ]
     )
     a, b = (model.node_id_by_name[name] for name in ("A", "B"))
-    assert model.composition_parent_by_id[b] == a
-    assert model.nodes_by_id[a].parent_id is None
-    assert model.relationships_by_id[b]["HasEventSource"] == [a]
+    assert model.hierarchy_parent_by_id[a] == b
+    assert model.nodes_by_id[a].parent_id == b
+    assert b not in model.composition_parent_by_id
+    assert any(
+        decision.status == "rejected_cycle" and decision.plane == "composition"
+        for decision in model.i3x_semantic_decisions
+    )
+    event_source_id = _relationship_id(model, "HasEventSource")
+    assert (event_source_id, a) in model.graph_related_by_id[b]
 
 
 @pytest.mark.asyncio
-async def test_event_source_fallback_prevents_cycles_among_fallbacks() -> None:
+async def test_reciprocal_event_source_edges_remain_acyclic_and_deterministic() -> None:
     nodes = [
         _node("A", _ref("B", "i=36", "HasEventSource")),
         _node("B", _ref("A", "i=36", "HasEventSource")),
@@ -240,5 +270,8 @@ async def test_event_source_fallback_prevents_cycles_among_fallbacks() -> None:
     a, b = (first.node_id_by_name[name] for name in ("A", "B"))
     assert len(first.hierarchy_parent_by_id) == 1
     assert first.hierarchy_parent_by_id == second.hierarchy_parent_by_id
-    assert first.relationships_by_id[a]["HasEventSource"] == [b]
-    assert first.relationships_by_id[b]["HasEventSource"] == [a]
+    ((child_id, parent_id),) = first.hierarchy_parent_by_id.items()
+    assert {child_id, parent_id} == {a, b}
+    event_source_id = _relationship_id(first, "HasEventSource")
+    assert (event_source_id, b) in first.graph_related_by_id[a]
+    assert (event_source_id, a) in first.graph_related_by_id[b]

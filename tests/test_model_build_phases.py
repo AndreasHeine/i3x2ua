@@ -9,6 +9,7 @@ stay testable without a full browse.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -18,12 +19,14 @@ from i3x_server.domain.ports.opcua import (
     OpcUaNamespaceInfo,
     OpcUaNodeInfo,
     OpcUaReferenceInfo,
+    OpcUaReferenceTypeInfo,
     OpcUaTypeDefinitionInfo,
 )
 from i3x_server.model import build_phases, node_mapping, reference_graph
+from i3x_server.model.semantic_profiles import SemanticProfile
+from i3x_server.schemas.i3x import ModelNode
 
 _LOGGER = "i3x_server.model.build_phases"
-_GRAPH_LOGGER = "i3x_server.model.reference_graph"
 
 
 def _client(double: Any) -> OpcUaClientProtocol:
@@ -134,13 +137,17 @@ def _namespace_infos() -> list[OpcUaNamespaceInfo]:
     ]
 
 
-def _graph(nodes: list[OpcUaNodeInfo]) -> reference_graph.GraphResult:
+def _graph(
+    nodes: list[OpcUaNodeInfo],
+    reference_type_declarations: list[OpcUaReferenceTypeInfo] | None = None,
+) -> reference_graph.GraphResult:
     by_source = {node.node_id: node for node in nodes}
     _, active_profiles_by_source = build_phases.build_active_profiles(by_source, {}, {})
     return reference_graph.build_reference_graph(
         opc_nodes=nodes,
         by_source_node=by_source,
         namespace_infos=_namespace_infos(),
+        reference_type_declarations=reference_type_declarations,
         reference_supertypes_by_id={},
         type_definition_hierarchy_by_id={},
         active_profiles_by_source=active_profiles_by_source,
@@ -247,6 +254,35 @@ async def test_resolve_reference_supertypes_propagates_base_exceptions() -> None
     # concurrent resolution must not be swallowed into a partially built model.
     with pytest.raises(_FatalFailure):
         await build_phases.resolve_reference_supertypes(_client(client), nodes)
+
+
+async def test_collect_reference_type_infos_handles_missing_failed_and_malformed_seams(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    declaration = OpcUaReferenceTypeInfo("i=35", "Organizes", "Organizes", "urn:ua", "OrganizedBy", False)
+
+    class ReferenceTypeClient:
+        def __init__(self, result: Any) -> None:
+            self.result = result
+
+        async def get_reference_types(self) -> Any:
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    assert await build_phases.collect_reference_type_infos(_client(_NoSeamClient())) == []
+    assert await build_phases.collect_reference_type_infos(_client(ReferenceTypeClient([declaration, object()]))) == [
+        declaration
+    ]
+
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+    assert (
+        await build_phases.collect_reference_type_infos(
+            _client(ReferenceTypeClient(RuntimeError("reference browse failed")))
+        )
+        == []
+    )
+    assert "ReferenceType declaration resolution failed" in caplog.text
 
 
 async def test_resolve_type_hierarchies_falls_back_after_batch_failure(caplog: pytest.LogCaptureFixture) -> None:
@@ -470,6 +506,131 @@ def test_map_nodes_records_machinery_evidence_and_keeps_hasaddin_hierarchy() -> 
     assert mapping.mapping_confidence_by_id[machine_id] == "high"
 
 
+def test_source_graph_preserves_reference_to_unresolved_target() -> None:
+    nodes = [_node("ns=0;i=1")]
+    nodes[0].outgoing_references = [
+        OpcUaReferenceInfo(
+            target_node_id="ns=0;i=999",
+            reference_type_id="nsu=http://opcfoundation.org/UA/;i=35",
+            reference_browse_name="Organizes",
+        )
+    ]
+
+    graph = _graph(nodes)
+
+    assert graph.opcua_graph_edges
+    edge = graph.opcua_graph_edges[0]
+    assert edge.target_node_id == "ns=0;i=999"
+    assert edge.expanded_target_node_id == "nsu=http://opcfoundation.org/UA/;i=999"
+    assert edge.reference_browse_name == "Organizes"
+
+
+def test_source_graph_deduplicates_both_browse_directions_as_one_canonical_edge() -> None:
+    nodes = [_node("ns=0;i=1"), _node("ns=0;i=2")]
+    nodes[0].outgoing_references = [OpcUaReferenceInfo("ns=0;i=2", "i=35", "Organizes", is_forward=True)]
+    nodes[1].outgoing_references = [OpcUaReferenceInfo("ns=0;i=1", "i=35", "Organizes", is_forward=False)]
+
+    graph = _graph(nodes)
+
+    assert len(graph.opcua_graph_edges) == 1
+    edge = graph.opcua_graph_edges[0]
+    assert edge.source_node_id == "ns=0;i=1"
+    assert edge.target_node_id == "ns=0;i=2"
+    assert edge.expanded_source_node_id == "nsu=http://opcfoundation.org/UA/;i=1"
+    assert edge.expanded_target_node_id == "nsu=http://opcfoundation.org/UA/;i=2"
+    organizes_id = "nsu=http://opcfoundation.org/UA/;i=35"
+    inverse_id = graph.graph_relationship_inverse_by_id[organizes_id]
+    source_id = graph.mapped_id_by_source["ns=0;i=1"]
+    target_id = graph.mapped_id_by_source["ns=0;i=2"]
+    assert graph.graph_related_by_id[source_id].count((organizes_id, target_id)) == 1
+    assert graph.graph_related_by_id[target_id].count((inverse_id, source_id)) == 1
+
+
+def test_source_graph_preserves_organizes_when_profile_maps_hierarchy() -> None:
+    nodes = [_node("ns=0;i=1"), _node("ns=0;i=2")]
+    nodes[0].outgoing_references = [
+        OpcUaReferenceInfo(
+            target_node_id="ns=0;i=2",
+            reference_type_id="nsu=http://opcfoundation.org/UA/;i=35",
+            reference_browse_name="Organizes",
+            reference_inverse_name="OrganizedBy",
+        )
+    ]
+
+    graph = _graph(nodes)
+
+    assert graph.opcua_graph_edges
+    edge = graph.opcua_graph_edges[0]
+    assert edge.reference_type_id == "nsu=http://opcfoundation.org/UA/;i=35"
+    assert edge.reference_browse_name == "Organizes"
+    assert edge.source_node_id == "ns=0;i=1"
+    assert edge.target_node_id == "ns=0;i=2"
+    assert edge.expanded_source_node_id == "nsu=http://opcfoundation.org/UA/;i=1"
+    assert edge.expanded_target_node_id == "nsu=http://opcfoundation.org/UA/;i=2"
+    assert any(
+        decision.source_edge_id == edge.edge_id and decision.plane == "hierarchy" and decision.status == "mapped"
+        for decision in graph.i3x_semantic_decisions
+    )
+
+
+def test_source_graph_is_independent_of_semantic_profile_classification() -> None:
+    nodes = [_node("ns=2;i=1"), _node("ns=2;i=2")]
+    nodes[0].outgoing_references = [OpcUaReferenceInfo("ns=2;i=2", "ns=2;i=9001", "VendorLink")]
+    by_source = {node.node_id: node for node in nodes}
+    hierarchy_profile = SemanticProfile(
+        profile_id="hierarchy-test",
+        priority=10,
+        namespace_uri="",
+        hierarchy_references=("VendorLink",),
+    )
+    graph_profile = SemanticProfile(
+        profile_id="graph-test",
+        priority=10,
+        namespace_uri="",
+        graph_references=("VendorLink",),
+    )
+
+    def build(profile: SemanticProfile) -> reference_graph.GraphResult:
+        _, profiles_by_source = build_phases.build_active_profiles(
+            by_source,
+            {},
+            {2: "urn:x"},
+            (profile,),
+        )
+        return reference_graph.build_reference_graph(
+            opc_nodes=nodes,
+            by_source_node=by_source,
+            namespace_infos=_namespace_infos(),
+            reference_supertypes_by_id={},
+            type_definition_hierarchy_by_id={},
+            active_profiles_by_source=profiles_by_source,
+        )
+
+    hierarchy = build(hierarchy_profile)
+    graph_only = build(graph_profile)
+
+    assert hierarchy.opcua_graph_edges == graph_only.opcua_graph_edges
+    assert hierarchy.graph_related_by_id == graph_only.graph_related_by_id
+    assert hierarchy.hierarchy_children_by_id != graph_only.hierarchy_children_by_id
+
+
+def test_source_edges_preserve_reference_type_member_and_namespace_provenance() -> None:
+    nodes = [_node("ns=2;i=1"), _node("ns=2;i=2")]
+    nodes[0].outgoing_references = [OpcUaReferenceInfo("ns=2;i=2", "ns=2;i=9001", "VendorLink", "LinkedFrom")]
+    graph = _graph(nodes)
+
+    edge = graph.opcua_graph_edges[0]
+    assert edge.source_node_id == "ns=2;i=1"
+    assert edge.target_node_id == "ns=2;i=2"
+    assert edge.reference_type_id == "ns=2;i=9001"
+    assert edge.expanded_source_node_id == "nsu=urn:y;i=1"
+    assert edge.expanded_target_node_id == "nsu=urn:y;i=2"
+    assert edge.expanded_reference_type_id == "nsu=urn:y;i=9001"
+    assert edge.reference_type_namespace_uri == "urn:y"
+    assert edge.reference_browse_name == "VendorLink"
+    assert edge.inverse_reference_browse_name == "LinkedFrom"
+
+
 def test_reference_graph_uses_expanded_node_ids_for_ua_graph_relationships() -> None:
     nodes = [_node("ns=0;i=1"), _node("ns=0;i=2")]
     nodes[0].outgoing_references = [
@@ -496,13 +657,13 @@ def test_reference_graph_uses_expanded_node_ids_for_ua_graph_relationships() -> 
     forward_id = "nsu=http://opcfoundation.org/UA/;i=9006"
     inverse_id = "nsu=http://opcfoundation.org/UA/;i=9007"
     assert graph.graph_relationship_names == {forward_id, inverse_id}
-    assert graph.relationships_by_id[source_id][forward_id] == [target_id]
-    assert graph.relationships_by_id[target_id][inverse_id] == [source_id]
+    assert (forward_id, target_id) in graph.graph_related_by_id[source_id]
+    assert (inverse_id, source_id) in graph.graph_related_by_id[target_id]
     assert graph.graph_relationship_inverse_by_id[forward_id] == inverse_id
     assert graph.graph_relationship_inverse_by_id[inverse_id] == forward_id
 
 
-def test_reference_graph_turns_extra_hierarchy_parents_into_organized_by_edges() -> None:
+def test_reference_graph_preserves_each_original_edge_for_multiple_hierarchy_parents() -> None:
     nodes = [_node("ns=0;i=1"), _node("ns=0;i=2"), _node("ns=0;i=3")]
     nodes[0].outgoing_references = [OpcUaReferenceInfo("ns=0;i=3", "i=35", "Organizes")]
     nodes[1].outgoing_references = [OpcUaReferenceInfo("ns=0;i=3", "i=35", "Organizes")]
@@ -512,22 +673,237 @@ def test_reference_graph_turns_extra_hierarchy_parents_into_organized_by_edges()
     parent_id = graph.mapped_id_by_source["ns=0;i=1"]
     other_parent_id = graph.mapped_id_by_source["ns=0;i=2"]
 
-    # One parent wins (deterministic tie-break); the loser stays reachable as a graph edge.
-    assert graph.hierarchy_parent_by_id[child_id] == parent_id
-    assert graph.graph_related_by_id[child_id] == [("OrganizedBy", other_parent_id)]
-    assert graph.graph_relationship_inverse_by_id["OrganizedBy"] == "inverseOf_OrganizedBy"
-    assert graph.relationships_by_id[child_id]["OrganizedBy"] == [other_parent_id]
-    assert graph.relationships_by_id[other_parent_id]["inverseOf_OrganizedBy"] == [child_id]
+    # Equal-priority parents are diagnosed rather than selected arbitrarily.
+    assert child_id not in graph.hierarchy_parent_by_id
+    organizes_id = "nsu=http://opcfoundation.org/UA/;i=35"
+    assert graph.graph_related_by_id[parent_id] == [(organizes_id, child_id)]
+    assert graph.graph_related_by_id[other_parent_id] == [(organizes_id, child_id)]
+    assert (organizes_id, child_id) in graph.graph_related_by_id[parent_id]
+    assert (organizes_id, child_id) in graph.graph_related_by_id[other_parent_id]
+    assert any(decision.status == "rejected_conflict" for decision in graph.i3x_semantic_decisions)
 
 
-def test_reference_graph_ignores_an_inverse_name_that_is_already_a_relationship(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.WARNING, logger=_GRAPH_LOGGER)
+def test_reference_graph_uses_discovered_parent_to_resolve_addin_property_ownership() -> None:
+    machine = _node("ns=0;i=1")
+    identification = _node("ns=0;i=2", parent="ns=0;i=1")
+    serial_number = _node("ns=0;i=3", class_name="Variable", parent="ns=0;i=2")
+    machine.outgoing_references = [
+        OpcUaReferenceInfo("ns=0;i=2", "ns=0;i=17604", "HasAddIn"),
+        # Some servers expose the same Variable directly on the machine as well as under its
+        # Identification AddIn. The browse tree still identifies the AddIn as its owner.
+        OpcUaReferenceInfo("ns=0;i=3", "ns=0;i=46", "HasProperty"),
+    ]
+    identification.outgoing_references = [OpcUaReferenceInfo("ns=0;i=3", "ns=0;i=46", "HasProperty")]
+
+    graph = _graph([machine, identification, serial_number])
+    machine_id = graph.mapped_id_by_source[machine.node_id]
+    identification_id = graph.mapped_id_by_source[identification.node_id]
+    serial_number_id = graph.mapped_id_by_source[serial_number.node_id]
+
+    assert graph.hierarchy_parent_by_id[identification_id] == machine_id
+    assert graph.composition_parent_by_id[serial_number_id] == identification_id
+    assert len(graph.opcua_graph_edges) == 3
+    has_property_id = "nsu=http://opcfoundation.org/UA/;i=46"
+    assert (has_property_id, serial_number_id) in graph.graph_related_by_id[machine_id]
+    assert (has_property_id, serial_number_id) in graph.graph_related_by_id[identification_id]
+
+
+def test_reference_graph_keeps_composition_conflict_without_matching_discovered_parent() -> None:
+    first_owner = _node("ns=0;i=1")
+    second_owner = _node("ns=0;i=2")
+    unrelated_parent = _node("ns=0;i=3")
+    unrelated_child = _node("ns=0;i=5")
+    serial_number = _node("ns=0;i=4", class_name="Variable", parent=unrelated_parent.node_id)
+    first_owner.outgoing_references = [OpcUaReferenceInfo(serial_number.node_id, "ns=0;i=46", "HasProperty")]
+    second_owner.outgoing_references = [OpcUaReferenceInfo(serial_number.node_id, "ns=0;i=46", "HasProperty")]
+    unrelated_parent.outgoing_references = [OpcUaReferenceInfo(unrelated_child.node_id, "ns=0;i=35", "Organizes")]
+
+    graph = _graph([first_owner, second_owner, unrelated_parent, unrelated_child, serial_number])
+    serial_number_id = graph.mapped_id_by_source[serial_number.node_id]
+
+    assert serial_number_id not in graph.composition_parent_by_id
+    assert any(
+        decision.status == "rejected_conflict" and decision.plane == "composition"
+        for decision in graph.i3x_semantic_decisions
+    )
+
+
+def test_reference_graph_uses_discovered_hierarchy_parent_to_resolve_tied_candidates() -> None:
+    first_parent = _node("ns=0;i=1")
+    discovered_parent = _node("ns=0;i=2")
+    child = _node("ns=0;i=3", parent=discovered_parent.node_id)
+    first_parent.outgoing_references = [OpcUaReferenceInfo(child.node_id, "i=35", "Organizes")]
+    discovered_parent.outgoing_references = [OpcUaReferenceInfo(child.node_id, "i=35", "Organizes")]
+
+    graph = _graph([first_parent, discovered_parent, child])
+    child_id = graph.mapped_id_by_source[child.node_id]
+    discovered_parent_id = graph.mapped_id_by_source[discovered_parent.node_id]
+
+    assert graph.hierarchy_parent_by_id[child_id] == discovered_parent_id
+    assert any(decision.status == "rejected_conflict" for decision in graph.i3x_semantic_decisions)
+    assert any(
+        decision.status == "mapped" and decision.plane == "hierarchy" for decision in graph.i3x_semantic_decisions
+    )
+
+
+def test_reference_graph_uses_discovered_composition_parent_for_duplicate_declarations() -> None:
+    owner = _node("ns=0;i=1")
+    child = _node("ns=0;i=2", class_name="Variable", parent=owner.node_id)
+    # Distinct ReferenceType IDs with the same BrowseName produce tied composition candidates
+    # from the discovered owner; the browse parent disambiguates ownership.
+    owner.outgoing_references = [
+        OpcUaReferenceInfo(child.node_id, "ns=1;i=200", "HasProperty"),
+        OpcUaReferenceInfo(child.node_id, "ns=2;i=201", "HasProperty"),
+    ]
+
+    graph = _graph([owner, child])
+    child_id = graph.mapped_id_by_source[child.node_id]
+    owner_id = graph.mapped_id_by_source[owner.node_id]
+
+    assert graph.composition_parent_by_id[child_id] == owner_id
+    assert graph.composition_children_by_id[owner_id] == [child_id]
+
+
+def test_reference_graph_emits_decision_for_duplicate_hierarchy_declarations_from_owner() -> None:
+    owner = _node("ns=0;i=1")
+    child = _node("ns=0;i=2", parent=owner.node_id)
+    owner.outgoing_references = [
+        OpcUaReferenceInfo(child.node_id, "ns=1;i=200", "Organizes"),
+        OpcUaReferenceInfo(child.node_id, "ns=2;i=201", "Organizes"),
+    ]
+
+    graph = _graph([owner, child])
+    child_id = graph.mapped_id_by_source[child.node_id]
+    owner_id = graph.mapped_id_by_source[owner.node_id]
+
+    assert graph.hierarchy_parent_by_id[child_id] == owner_id
+    assert (
+        sum(decision.status == "mapped" and decision.plane == "hierarchy" for decision in graph.i3x_semantic_decisions)
+        == 2
+    )
+
+
+def test_reference_graph_records_lower_priority_composition_candidate() -> None:
+    owner = _node("ns=0;i=1")
+    child = _node("ns=0;i=2", class_name="Variable", parent=owner.node_id)
+    owner.outgoing_references = [
+        OpcUaReferenceInfo(child.node_id, "i=47", "HasComponent"),
+        OpcUaReferenceInfo(child.node_id, "i=46", "HasProperty"),
+    ]
+
+    graph = _graph([owner, child])
+
+    assert any(
+        decision.status == "rejected_lower_priority" and decision.plane == "composition"
+        for decision in graph.i3x_semantic_decisions
+    )
+
+
+def test_reference_graph_does_not_create_unresolved_decision_without_reference_type_id() -> None:
+    source = _node("ns=0;i=1")
+    source.outgoing_references = [
+        cast(OpcUaReferenceInfo, SimpleNamespace(target_node_id="ns=0;i=999", reference_type_id=None))
+    ]
+
+    graph = _graph([source])
+
+    assert graph.opcua_graph_edges == ()
+    assert graph.i3x_semantic_decisions == ()
+
+
+def test_distinct_organizes_and_has_component_edges_coexist_with_one_native_parent() -> None:
+    nodes = [_node("ns=0;i=1"), _node("ns=0;i=2"), _node("ns=0;i=3")]
+    nodes[0].outgoing_references = [OpcUaReferenceInfo("ns=0;i=3", "i=35", "Organizes")]
+    nodes[1].outgoing_references = [OpcUaReferenceInfo("ns=0;i=3", "i=47", "HasComponent")]
+
+    graph = _graph(nodes)
+    machines_id = graph.mapped_id_by_source["ns=0;i=1"]
+    machine1_id = graph.mapped_id_by_source["ns=0;i=2"]
+    machine2_id = graph.mapped_id_by_source["ns=0;i=3"]
+
+    assert graph.hierarchy_parent_by_id[machine2_id] == machines_id
+    assert ("nsu=http://opcfoundation.org/UA/;i=35", machine2_id) in graph.graph_related_by_id[machines_id]
+    assert ("nsu=http://opcfoundation.org/UA/;i=47", machine2_id) in graph.graph_related_by_id[machine1_id]
+    assert graph.opcua_graph_edges and len(graph.opcua_graph_edges) == 2
+
+
+def test_unpaired_reference_type_gets_a_synthetic_reciprocal_relationship_type() -> None:
+    nodes = [_node("ns=0;i=1"), _node("ns=0;i=2")]
+    nodes[0].outgoing_references = [
+        OpcUaReferenceInfo(
+            "ns=0;i=2",
+            "i=47",
+            "HasComponent",
+            reference_inverse_name="ComponentOf",
+        )
+    ]
+
+    graph = _graph(nodes)
+    source_id = graph.mapped_id_by_source["ns=0;i=1"]
+    target_id = graph.mapped_id_by_source["ns=0;i=2"]
+    relationship_id = "nsu=http://opcfoundation.org/UA/;i=47"
+    inverse_id = f"opcua_inverse:{relationship_id}"
+
+    assert graph.graph_relationship_inverse_by_id[relationship_id] == inverse_id
+    assert graph.graph_relationship_inverse_by_id[inverse_id] == relationship_id
+    assert graph.graph_relationship_inverse_name_by_id[relationship_id] == "ComponentOf"
+    assert graph.graph_relationship_names == {relationship_id, inverse_id}
+    assert graph.graph_relationship_browse_name_by_id[inverse_id] == "ComponentOf"
+    assert (relationship_id, target_id) in graph.graph_related_by_id[source_id]
+    assert (inverse_id, source_id) in graph.graph_related_by_id[target_id]
+
+
+def test_ambiguous_reciprocal_inverse_name_does_not_pair_multiple_reference_type_ids() -> None:
+    nodes = [_node("ns=0;i=1"), _node("ns=0;i=2"), _node("ns=0;i=3")]
+    nodes[0].outgoing_references = [
+        OpcUaReferenceInfo("ns=0;i=2", "ns=1;i=200", "Feeds", reference_inverse_name="SuppliedBy"),
+        OpcUaReferenceInfo("ns=0;i=3", "ns=2;i=201", "Feeds", reference_inverse_name="SuppliedBy"),
+    ]
+    declarations = [
+        OpcUaReferenceTypeInfo(
+            "ns=1;i=200", "Feeds", "Feeds X", "urn:x", "SuppliedBy", False, expanded_node_id="nsu=urn:x;i=200"
+        ),
+        OpcUaReferenceTypeInfo(
+            "ns=2;i=201", "Feeds", "Feeds Y", "urn:y", "SuppliedBy", False, expanded_node_id="nsu=urn:y;i=201"
+        ),
+        OpcUaReferenceTypeInfo(
+            "ns=0;i=202",
+            "SuppliedBy",
+            "Supplied By",
+            "urn:base",
+            "Feeds",
+            False,
+            expanded_node_id="nsu=urn:base;i=202",
+        ),
+    ]
+
+    graph = _graph(nodes, declarations)
+    first_id = "nsu=urn:x;i=200"
+    second_id = "nsu=urn:y;i=201"
+    inverse_id = "nsu=urn:base;i=202"
+    source_id = graph.mapped_id_by_source["ns=0;i=1"]
+    first_target_id = graph.mapped_id_by_source["ns=0;i=2"]
+    second_target_id = graph.mapped_id_by_source["ns=0;i=3"]
+
+    first_inverse_id = f"opcua_inverse:{first_id}"
+    second_inverse_id = f"opcua_inverse:{second_id}"
+    assert graph.graph_relationship_inverse_by_id[first_id] == first_inverse_id
+    assert graph.graph_relationship_inverse_by_id[first_inverse_id] == first_id
+    assert graph.graph_relationship_inverse_by_id[second_id] == second_inverse_id
+    assert graph.graph_relationship_inverse_by_id[second_inverse_id] == second_id
+    assert inverse_id not in graph.graph_relationship_names
+    assert first_inverse_id in graph.graph_relationship_names
+    assert second_inverse_id in graph.graph_relationship_names
+    assert (first_id, first_target_id) in graph.graph_related_by_id[source_id]
+    assert (first_inverse_id, source_id) in graph.graph_related_by_id[first_target_id]
+    assert (second_id, second_target_id) in graph.graph_related_by_id[source_id]
+    assert (second_inverse_id, source_id) in graph.graph_related_by_id[second_target_id]
+
+
+def test_reference_graph_uses_unique_synthetic_inverse_ids_for_ambiguous_inverse_names() -> None:
     nodes = [_node("ns=0;i=1"), _node("ns=0;i=2"), _node("ns=0;i=3"), _node("ns=0;i=4")]
-    # "Locations" publishes InverseName "Widget", but "Widget" is itself a registered
-    # relationship (qualified because it exists in two namespaces) that declares its own
-    # reverse, so the inverse cannot reuse it and must stay unique.
+    # "Locations" publishes InverseName "Widget", but the observed Widget declarations do
+    # not form a reciprocal ReferenceType pair, so the forward ID remains the reverse ID.
     nodes[0].outgoing_references = [
         OpcUaReferenceInfo("ns=0;i=2", "ns=1;i=200", "Locations", reference_inverse_name="Widget")
     ]
@@ -538,22 +914,23 @@ def test_reference_graph_ignores_an_inverse_name_that_is_already_a_relationship(
     source_id = graph.mapped_id_by_source["ns=0;i=1"]
     target_id = graph.mapped_id_by_source["ns=0;i=2"]
 
-    assert graph.graph_relationship_namespace_by_id["urn:x:Widget"] == "urn:x"
-    assert graph.graph_relationship_inverse_by_id["Locations"] == "inverseOf_Locations"
-    assert graph.relationships_by_id[source_id]["Locations"] == [target_id]
-    # The reverse edge is stored on the target so both directions stay navigable.
-    assert graph.relationships_by_id[target_id]["inverseOf_Locations"] == [source_id]
-    assert "declares its own reverse" in caplog.text
-    assert "already claimed" in caplog.text
+    locations_id = "nsu=urn:x;i=200"
+    inverse_id = f"opcua_inverse:{locations_id}"
+    assert graph.graph_relationship_namespace_by_id[locations_id] == "urn:x"
+    assert graph.graph_relationship_inverse_by_id[locations_id] == inverse_id
+    assert graph.graph_relationship_inverse_by_id[inverse_id] == locations_id
+    assert graph.graph_relationship_inverse_name_by_id[locations_id] == "Widget"
+    assert graph.graph_relationship_browse_name_by_id[inverse_id] == "Widget"
+    assert (locations_id, target_id) in graph.graph_related_by_id[source_id]
+    assert (inverse_id, source_id) in graph.graph_related_by_id[target_id]
 
 
-def test_map_nodes_falls_back_to_the_source_parent_for_composition_only_children() -> None:
+def test_map_nodes_does_not_promote_composition_parent_to_hierarchy_parent() -> None:
     nodes = [_node("ns=0;i=1"), _node("ns=0;i=2"), _node("ns=0;i=3", class_name="Variable", parent="ns=0;i=1")]
     nodes[0].outgoing_references = [
         # Hierarchy child: the i3X parentId comes from the hierarchy selection.
         OpcUaReferenceInfo("ns=0;i=2", "i=35", "Organizes"),
-        # Composition child (Variable target): no hierarchy parent, so the OPC UA parent is
-        # the fallback the API still navigates with.
+        # Composition child (Variable target) has no native hierarchy parent.
         OpcUaReferenceInfo("ns=0;i=3", "i=47", "HasComponent"),
     ]
     graph = _graph(nodes)
@@ -573,10 +950,11 @@ def test_map_nodes_falls_back_to_the_source_parent_for_composition_only_children
 
     assert mapping.root_ids == [root_id]
     assert mapping.parent_id_by_id[hierarchy_child_id] == root_id
-    assert mapping.parent_id_by_id[composition_child_id] == root_id
+    assert mapping.parent_id_by_id[composition_child_id] is None
     assert mapping.nodes_by_id[hierarchy_child_id].parent_id == root_id
+    assert mapping.nodes_by_id[composition_child_id].parent_id is None
     assert mapping.nodes_by_id[composition_child_id].children == []
-    assert mapping.nodes_by_id[root_id].relationships["HasComponent"] == [composition_child_id]
+    assert graph.composition_children_by_id[root_id] == [composition_child_id]
 
 
 def test_map_nodes_exposes_writable_and_type_metadata() -> None:
@@ -620,3 +998,31 @@ def test_build_element_id_index_canonicalizes_namespace_uri_ids() -> None:
     assert by_node_id["ns=1;s=Temp"] == element_id
     assert by_expanded_node_id["nsu=urn:x;s=Temp"] == element_id
     assert "nsu=urn:x;s=Temp" not in by_node_id
+
+
+def test_build_element_id_index_keeps_unresolved_and_rejects_malformed_canonical_ids() -> None:
+    unresolved = ModelNode(
+        id="unresolved",
+        name="Unresolved",
+        kind="asset",
+        type=None,
+        children=[],
+        source_node_id="ns=9;i=7",
+        metadata={"uaNodeId": "ns=9;i=7", "expandedNodeId": "ns=9;i=8"},
+    )
+    malformed = ModelNode(
+        id="malformed",
+        name="Malformed",
+        kind="asset",
+        type=None,
+        children=[],
+        source_node_id="ns=9;i=not-a-number",
+        metadata={"uaNodeId": "ns=9;i=not-a-number", "expandedNodeId": "nsu=urn:x;i=invalid"},
+    )
+
+    by_node_id, by_expanded_node_id = node_mapping.build_element_id_index(
+        {unresolved.id: unresolved, malformed.id: malformed}, {}
+    )
+
+    assert by_node_id == {"ns=9;i=7": "unresolved", "ns=9;i=not-a-number": "malformed"}
+    assert by_expanded_node_id == {"ns=9;i=8": "unresolved", "nsu=urn:x;i=invalid": "malformed"}

@@ -334,11 +334,6 @@ async def test_cached_model_mcp_tools_search_context_subtree_and_path() -> None:
         parent_id="asset-root",
         children=["property-temperature"],
         semantic_role="component",
-        relationships={
-            "HasParent": ["asset-root"],
-            "HasComponent": ["property-temperature"],
-            "FlowsTo": ["asset-root"],
-        },
         metadata={
             "uaNodeId": "ns=2;s=Mixer",
             "expandedNodeId": "nsu=urn:plant;s=Mixer",
@@ -380,7 +375,24 @@ async def test_cached_model_mcp_tools_search_context_subtree_and_path() -> None:
         composition_children_by_id={"asset-machine": ["property-temperature"]},
         hierarchy_parent_by_id={"asset-machine": "asset-root"},
         composition_parent_by_id={"property-temperature": "asset-machine"},
-        relationships_by_id={node.id: node.relationships for node in (root, machine, temperature)},
+        i3x_hierarchy_relationships={
+            "HasChildren": {"asset-root": ["asset-machine"]},
+            "HasParent": {"asset-machine": ["asset-root"]},
+        },
+        i3x_composition_relationships={
+            "HasComponent": {"asset-machine": ["property-temperature"]},
+            "ComponentOf": {"property-temperature": ["asset-machine"]},
+        },
+        graph_related_by_id={
+            "asset-machine": [("FlowsTo", "asset-root")],
+            "asset-root": [("FlowsTo", "asset-machine")],
+        },
+        graph_relationship_names={"FlowsTo"},
+        graph_relationship_namespace_by_id={"FlowsTo": "urn:plant"},
+        graph_relationship_display_name_by_id={"FlowsTo": "FlowsTo"},
+        graph_relationship_browse_name_by_id={"FlowsTo": "FlowsTo"},
+        graph_relationship_inverse_by_id={"FlowsTo": "FlowsTo"},
+        graph_relationship_inverse_name_by_id={"FlowsTo": "FlowsFrom"},
         semantic_role_by_id={
             "asset-root": "group",
             "asset-machine": "component",

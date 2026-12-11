@@ -94,9 +94,10 @@ def _composition_truncation_detail(response: Response) -> ResponseDetail:
     summary="Query related objects",
     description=(
         "Return all objects related to the requested elements across all relationship planes: "
-        "hierarchy (`HasChildren`, `HasParent`), composition (`HasComponent`, `ComponentOf`), "
-        "and graph (custom/non-hierarchical). "
+        "native hierarchy (`HasChildren`, `HasParent`), native composition (`HasComponent`, `ComponentOf`), "
+        "and original OPC UA graph references. Set `relationshipPlane` to select one projection. "
         "Use `relationshipType` to filter results to a specific named relationship. "
+        "Set `includeUnresolved` to opt into raw OPC UA edges without an in-scope object or registered namespace. "
         "Failing items include an item-level `responseDetail` alongside `error`."
     ),
 )
@@ -125,6 +126,8 @@ async def query_related_objects_v1(
             namespace_infos,
             object_type_element_ids_by_node_id,
             object_type_element_ids_by_source_type,
+            body.relationshipPlane,
+            body.includeUnresolved,
         )
         results.append(_bulk_result_success(element_id, related))
     return _bulk_response(results)

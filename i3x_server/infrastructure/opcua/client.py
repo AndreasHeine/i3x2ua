@@ -7,7 +7,8 @@ The transport internals are split into seam modules that each own one concern:
 (request/runtime metric recording), ``browse.py`` (tree traversal and
 Browse/BrowseNext plumbing), ``node_reading.py`` (node-info attribute batches),
 ``metadata.py`` (operational limits, subscription capabilities, namespaces),
-``object_types.py`` (object-type graph and type hierarchies) and ``values.py``
+``object_types.py`` (object-type graph and type hierarchies), ``reference_types.py``
+(ReferenceType declarations) and ``values.py``
 (reads, writes, history, method calls). Seam functions take the owning client and
 call back through its public seams, so monkeypatching a client method still
 intercepts the seam; direct asyncua bypasses go through the adapter-owned escape
@@ -44,6 +45,7 @@ from i3x_server.domain.ports.opcua import (
     OpcUaObjectTypeMemberInfo,
     OpcUaOperationalLimits,
     OpcUaReferenceInfo,
+    OpcUaReferenceTypeInfo,
     OpcUaRequestMetrics,
     OpcUaRuntimeMetrics,
     OpcUaSubscriptionCapabilities,
@@ -63,6 +65,7 @@ from i3x_server.infrastructure.opcua import (
     node_reading,
     object_types,
     recovery,
+    reference_types,
     values,
 )
 from i3x_server.infrastructure.opcua.recovery import _SupervisedAsyncuaClient
@@ -80,6 +83,7 @@ __all__ = [
     "OpcUaObjectTypeMemberInfo",
     "OpcUaOperationalLimits",
     "OpcUaReferenceInfo",
+    "OpcUaReferenceTypeInfo",
     "OpcUaRequestMetrics",
     "OpcUaRuntimeMetrics",
     "OpcUaSubscriptionCapabilities",
@@ -234,6 +238,7 @@ class OpcUaClient:
         self.subscription_caps_cache: OpcUaSubscriptionCapabilities | None = None
         self.namespace_infos_cache: tuple[float, list[OpcUaNamespaceInfo]] | None = None
         self.object_type_cache: tuple[float, list[OpcUaObjectTypeInfo]] | None = None
+        self.reference_type_cache: tuple[float, list[OpcUaReferenceTypeInfo]] | None = None
         self.metadata_load_tasks: dict[str, asyncio.Future[Any]] = {}
         self.model_metadata_generation = 0
         self.stale_metadata_incidents: dict[str, tuple[float, int]] = {}
@@ -615,6 +620,12 @@ class OpcUaClient:
 
     async def _load_object_types(self) -> list[OpcUaObjectTypeInfo]:
         return await object_types._load_object_types(self)
+
+    async def get_reference_types(self) -> list[OpcUaReferenceTypeInfo]:
+        return await self._get_cached_metadata("reference_types", self.reference_type_cache, self._load_reference_types)
+
+    async def _load_reference_types(self) -> list[OpcUaReferenceTypeInfo]:
+        return await reference_types.load_reference_types(self)
 
     async def read_object_type_members_limited(
         self,

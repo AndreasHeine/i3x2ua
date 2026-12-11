@@ -109,6 +109,7 @@ async def browse_tree(client: OpcUaClient) -> list[OpcUaNodeInfo]:
                     nodes,
                     max_nodes_per_browse=max_nodes_per_browse,
                     reference_type_id=ObjectIds.References,
+                    browse_direction=ua.BrowseDirection.Both,
                 ),
                 client.browse_children_descriptions(nodes, max_nodes_per_browse),
             ]

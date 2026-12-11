@@ -479,7 +479,8 @@ def build_mcp_tools(
             "Paginated [elementId, name] pairs."
         ),
         "getChildren": (
-            "List direct cached children on hierarchy (default), composition, or outgoing graph plane. "
+            "List direct cached children on native hierarchy (default), native composition, or original OPC UA graph "
+            "plane. "
             "Paginated [elementId, name] pairs without metadata or values; no live OPC UA calls."
         ),
         "getCompositionProperties": (

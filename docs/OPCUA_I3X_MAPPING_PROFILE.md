@@ -21,10 +21,10 @@ The current implementation already applies the following behavior:
 - deterministic `elementId` generation from OPC UA source node ids
 - `parent_id`, `is_composition`, `semantic_role`, and `mapping_confidence` on
   mapped i3X nodes
-- bidirectional relationships in the `relationships` map
-- type-namespace-aware profile matching with built-in generic and machinery
-  profiles
-- hierarchy-first parent selection with graph fallback for non-structural edges
+- independent OPC UA source graph, native i3X hierarchy, and native i3X composition projections
+- canonical ExpandedNodeId identities for OPC UA graph RelationshipTypes
+- type-namespace-aware profile matching with built-in generic and machinery profiles
+- deterministic hierarchy/composition conflict and cycle diagnostics
 
 The code ships with built-in profiles, and operators can configure additional
 profiles through `overrides/semantic_overrides.json` (validated against
@@ -175,128 +175,91 @@ This profile ensures clients can always:
 - map type provenance through `metadata.sourceTypeId`, and
 - correlate types to declared namespaces.
 
-### OPC UA → i3X Relationship Mapping
+### Three Relationship Projections
 
-The model builder maps OPC UA reference types to i3X relationship planes.
-Classification is ancestry-root-first and uses recursively resolved supertypes
-(following `HasSubtype` inverse for `ReferenceType` nodes). If a lineage is
-ambiguous and contains both hierarchical and non-hierarchical roots, the
-non-hierarchical root wins and the edge is mapped to Graph.
+The model keeps three separate projections. OPC UA source references are captured before
+semantic classification; changing a semantic profile can change only the native i3X
+hierarchy/composition decisions, not the captured OPC UA graph.
 
-Classification order:
+1. **OPC UA source graph** — each unique discovered ReferenceType edge is stored once in
+   its canonical forward direction. The record retains the source and target NodeIds in
+   that orientation, the ReferenceType NodeId spelling as observed, ExpandedNodeId forms
+   when resolvable, and ReferenceType namespace URI, BrowseName, and InverseName.
+   `ReferenceDescription.IsForward` normalizes both browse directions to the canonical orientation;
+   observations are deduplicated using `(forward source, forward target,
+   ReferenceType ExpandedNodeId)`. Multiple ReferenceTypes between the same endpoints
+   remain distinct. An endpoint outside the discovered node scope is retained as an edge
+   endpoint; no object is fabricated for it.
+2. **Native i3X hierarchy** — semantic profiles produce `HasParent`/`HasChildren` edges.
+   A selected `parentId` is the same parent represented by `HasParent`. Candidate parents
+   are resolved by ReferenceType/profile priority, cycles are rejected, and an equal-priority
+   conflict is diagnosed instead of being resolved by browse order. OPC UA references that
+   lose a hierarchy conflict remain in the OPC UA graph.
+3. **Native i3X composition** — semantic profiles independently produce
+   `HasComponent`/`ComponentOf` edges. Composition does not set `parentId`; a parent with
+   composition children has `isComposition: true`. Equal-priority ownership conflicts and
+   cycles are diagnosed, while the originating OPC UA references remain in the graph.
 
-1. Resolve normalized tokens from reference type id, browse name, and supertype browse names.
-2. If lineage contains `NonHierarchicalReferences`, map to Graph.
-3. Else if lineage contains `HierarchicalReferences`, map inside the hierarchical family:
-   - `HasProperty` lineage maps to Composition.
-   - `HasComponent` / `HasOrderedComponent` lineage maps by target NodeClass:
-     - target `Variable` -> Composition
-     - target non-`Variable` -> Hierarchy
-   - other hierarchical lineage maps to Hierarchy.
-4. `HasTypeDefinition` and `HasSubtype` map to type metadata only.
-5. If roots are unavailable, apply id/name compatibility fallback.
-6. If still unresolved, map deterministically to Graph.
+The generic profile uses ReferenceType lineage and target NodeClass, with specialized
+profiles and existing semantic overrides taking precedence. Profiles classify edges only;
+they do not decide whether a discovered OPC UA edge is retained. When no semantic rule
+applies, the edge remains graph-only and is reported as such in the decision data.
+Under the built-in generic profile, `HasEventSource` is interpreted as hierarchy and
+`HasNotifier` as graph-only. These are semantic classifications, not fallback-parent rules;
+the original OPC UA source edges remain in the graph in either case.
 
-Current implementation detail:
+### Reference identity and API contracts
 
-- profile rules can override the generic hierarchy/composition/graph mapping for
-  known namespace patterns
-- hierarchy selection remains deterministic and uses priority order
-  `Organizes > HasComponent > HasOrderedComponent`
-- `HasEventSource`, `HasNotifier`, and their resolved subtypes remain graph
-  relationships. When a target has neither a hierarchy nor a composition parent,
-  one of these event-source links also supplies a fallback hierarchy parent.
-  The choice is deterministic by expanded source NodeId; cycle-forming candidates
-  are skipped. The original graph relationships and their inverses remain visible.
-- other graph relationships, including `HasCondition`, do not select parents.
-  The fallback is an i3X navigation choice, not a claim that the event source
-  structurally owns the target. Custom subtypes require resolved event-source
-  and hierarchical ancestor BrowseNames; the existing resolver does not retain
-  ancestor namespace identities. An unresolved subtype remains a graph link.
+An OPC UA graph RelationshipType `elementId` is the canonical ExpandedNodeId of its
+ReferenceType (for example `nsu=http://opcfoundation.org/UA/;i=35`). It is not a BrowseName
+or a display label. `relationshipId` is the ReferenceType BrowseName; `displayName` uses
+the ReferenceType DisplayName when available. If a unique reciprocal ReferenceType is
+discovered, `reverseOf` uses that type's canonical ExpandedNodeId. Otherwise, the server registers a
+synthetic inverse RelationshipType with an `elementId` of
+`opcua_inverse:<forward ExpandedNodeId>` and sets each type's `reverseOf` to the other's
+`elementId`. Its `relationshipId` and `displayName` use the OPC UA `InverseName` when present,
+or `inverseOf_<BrowseName>` as a fallback. The `InverseName` is source metadata used to construct
+the synthetic type; it is not exposed as an extra field in the i3X RelationshipType response.
+Native i3X relationship types keep their own identifiers and namespace; an OPC UA ReferenceType
+with the same BrowseName remains a distinct graph type identified by its ExpandedNodeId.
 
-This fallback changes `parentId`, `HasParent`/`HasChildren`, browse paths, and root
-listings for otherwise parentless event-source targets. Existing structural and
-composition parents are never displaced.
+`GET /v1/relationshiptypes` returns the four native i3X relationship types plus the
+discovered concrete OPC UA ReferenceTypes with a resolvable namespace URI, including
+structural and type-related ReferenceTypes. Namespace filtering is by the registered
+namespace URI. If a namespace index cannot be resolved, the original indexed NodeId is
+retained in the OPC UA source graph but is not published as an i3X RelationshipType; the
+i3X contract has no representation for an unknown namespace, and the gateway does not
+assign one speculatively.
 
-`GET /v1/relationshiptypes` lists the mapped relationship vocabulary, not every
-ReferenceType declared by the upstream server. The four built-in relationships
-(`HasParent`, `HasChildren`, `HasComponent`, and `ComponentOf`) belong to
-`https://cesmii.org/i3x`. Discovered graph relationships retain the namespace of
-their OPC UA ReferenceType, resolved from its NodeId and the namespace table
-(or directly from an expanded NodeId). Namespace zero is
-`http://opcfoundation.org/UA/`, not its HTTPS variant. Generated inverse
-relationships inherit the forward relationship's namespace; the synthetic
-secondary-parent relationship `OrganizedBy` belongs to the i3X namespace.
-Relationship names come from the ReferenceType node's `BrowseName`, read using
-`ReferenceDescription.ReferenceTypeId`, not from `ReferenceDescription.BrowseName`
-(which names the target object). ReferenceType names are batch-read once per
-distinct type during each model browse; failed or empty names abort the browse
-rather than exposing target-object names as relationship types.
+`POST /v1/objects/related` includes all available, fully representable projections using the
+standard `sourceRelationship` and `object` fields. Graph `sourceRelationship` values are the
+registered canonical `elementId`; native relationships use native i3X element IDs. The four
+native relationship IDs distinguish hierarchy (`HasParent`/`HasChildren`) from composition
+(`HasComponent`/`ComponentOf`); OPC UA graph types use their canonical ExpandedNodeIds. Object
+instance metadata does not contain a mixed relationship map. Clients navigate using
+`/objects/related`; `parentId` is a hierarchy convenience field, not a substitute for the
+explicit `HasParent` relationship. By default, graph edges whose endpoint is outside the
+discovered object scope or whose ReferenceType namespace is unresolved are omitted from this
+i3X response so every returned entry contains a full object and a registered RelationshipType.
 
-The `namespaceUri` filter uses exact namespace identifiers, including scheme and
-trailing slash. An empty result is valid when no mapped relationships belong to
-the requested namespace. Unambiguous relationship IDs remain browse-name based.
-If a name occurs in multiple namespaces or conflicts with a reserved ID (the
-four built-ins or `inverseOf_...`), its ID becomes
-`<namespace-uri>:<BrowseName.Text>` (expanded QualifiedName style, not a NodeId).
-Names containing `:` are also qualified to avoid collisions with qualified IDs.
-Components are not percent-encoded in JSON. Treat IDs as opaque strings: namespace
-URIs and browse names can both contain colons, so do not split IDs on `:`.
-URL-encode the complete value only when placing it in a URL.
-The inverse name is derived under a deterministic policy that keeps the registry chain symmetric
-(`reverseOf` must be registered and must point back, i3X implementation guide). i3X reserves few
-standard relationship names, and those overlap OPC UA reference names (`Organizes`/`OrganizedBy`,
-`HasComponent`/`ComponentOf`), so inverse ids are allocated with three rules:
+MCP tools use the same validated model and identify the original graph plane as
+`opcuaGraph`; hierarchy and composition remain separate. MCP does not run its own semantic
+classification.
 
-1. Reserved hierarchy/composition names never become graph inverses: `HasParent`, `HasChildren`,
-   `HasComponent`, `ComponentOf` and the generated secondary-parent relationship `OrganizedBy` are
-   skipped as inverse candidates, even when a server publishes them as a `ReferenceType.InverseName`
-   or models them as the opposite edge. Their semantics are bound to `parentId` and `isComposition`,
-   so a graph edge carrying them cannot be validated; the forward gets a synthetic inverse instead.
-2. A name the address space publishes is reused only for a mutual pair. A modelled opposite edge
-   (`Monitors` forward, `MonitoredBy` back) or the `InverseName` attribute (OPC UA Part 3, e.g.
-   `HasNotifier` → `NotifierOf`, `HasCondition` → `IsConditionOf`) wins over an invented name when
-   the inverse relationship itself points back at the forward. An inverse that is registered under a
-   different relationship chain keeps its own reverse; the forward receives its own inverse id
-   instead, so two forwards can never share one `reverseOf`. The attribute is batch-read together
-   with the BrowseName during the model browse; a server that leaves it unset or rejects the read
-   degrades to the next rule without failing the build.
-3. The reverse stays unique per forward relationship: the bare browse name when it is not taken,
-   otherwise `<namespace-uri>:<name>` — the forward ReferenceType defines its inverse, so its
-   namespace is the owner — and finally `inverseOf_<forward-id>`, whose display name retains the
-   original browse name. Degradations are logged as warnings and never fail the build.
+Rejected or incomplete semantic decisions are available through
+`GET /v1/model/metrics` (`semanticMapping.decisionsByStatus` and a bounded list of
+diagnostics) and the MCP model overview resource. The count is complete; diagnostic samples
+are capped at 100 entries to keep responses bounded.
 
-These IDs are used consistently in relationship type queries and related-object responses; the
-inverse record is emitted once per relationship type and its `reverseOf` names the forward that
-claimed it. An unresolvable ReferenceType namespace
-fails model construction explicitly rather than publishing an incorrect namespace.
-If distinct namespace/name pairs produce the same expanded qualified string,
-model construction also fails explicitly rather than merging their relationships.
-The generated `OrganizedBy` relationship keeps the synthetic `inverseOf_OrganizedBy` inverse: a
-relationship type can declare only one reverse, and `HasChildren` is already paired with
-`HasParent`, so the natural OPC UA inverse cannot be reused here.
+### Discovery scope and limits
 
-Precedence rule for ambiguous or malformed lineages:
-
-- If both `NonHierarchicalReferences` and `HierarchicalReferences` appear, `NonHierarchicalReferences` wins and the edge is mapped to Graph.
-
-| OPC UA Reference | i3X Relationship Plane | i3X Types |
-|---|---|---|
-| `HierarchicalReferences`, `Organizes` and recursively resolved subtypes | Hierarchy | `HasChildren` / `HasParent` |
-| `HasComponent`, `HasOrderedComponent` and recursively resolved subtypes | target `Variable`: Composition; target non-`Variable`: Hierarchy | Composition: `HasComponent` / `ComponentOf`; Hierarchy: `HasChildren` / `HasParent` |
-| `HasProperty` and recursively resolved subtypes | Composition | `HasComponent` / `ComponentOf` |
-| `NonHierarchicalReferences` and recursively resolved subtypes | Graph | custom label |
-| `HasTypeDefinition` | Type metadata only | - |
-| `HasSubtype` | Type metadata only | - |
-
-If a reference type cannot be classified after lineage root checks and fallback
-id/name checks, it is mapped deterministically to the Graph plane.
-
-`POST /objects/value` and `POST /objects/history` recurse through **composition**
-children only. `maxDepth = N` means "up to N levels deep" (so `2` covers direct
-children *and* their children), `maxDepth = 1` is no recursion, and `maxDepth = 0`
-is unlimited subject to server limits. Hierarchy-only children are never included in
-value recursion.
+The source graph covers references returned for nodes reachable from configured browse
+roots under the existing browse-tree discovery policy. Both forward and inverse
+ReferenceDescriptions are captured for discovered nodes. A reference to an undiscovered
+endpoint is preserved as an unresolved graph edge. The standard i3X related-object response
+omits it; MCP root resources can expose the raw edge directly. The implementation does not
+claim that references from unbrowsed nodes or outside configured roots have been discovered.
+This deployment scope does not change any configuration format.
 
 ## Current Output Shape
 
@@ -379,7 +342,6 @@ This is not the public v1 object-instance response shape:
 - `is_composition`
 - `semantic_role`
 - `mapping_confidence`
-- `relationships`
 - `metadata`
 
 The internal `metadata` map always contains:
@@ -404,8 +366,9 @@ Public v1 object-instance responses instead expose `elementId`, `displayName`,
 `typeElementId`, `parentId`, `isComposition`, `isExtended` (currently false), and
 optional `metadata`. With `includeMetadata=true`, that metadata is built
 separately with `typeNamespaceUri`, `sourceTypeId`, `description`,
-`compositionParentId`, and `relationships`; the internal metadata map is not
-copied into it. If no nonempty source description is available, the response uses
+and `compositionParentId`; the internal metadata map is not copied into it.
+Relationships are returned by `/objects/related` with an explicit projection label.
+If no nonempty source description is available, the response uses
 `Derived from model node <name>`.
 
 ## maxDepth Semantics (Hierarchy vs Composition)

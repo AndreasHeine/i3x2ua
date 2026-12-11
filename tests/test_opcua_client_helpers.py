@@ -19,7 +19,12 @@ from asyncua.ua.status_codes import StatusCodes
 from asyncua.ua.uaerrors import UaError, UaStatusCodeError
 
 from i3x_server.application.services.model_query import ModelQueryService
-from i3x_server.domain.ports.opcua import DataValueDTO, OpcUaDataChangeHandler, OpcUaNodeInfo
+from i3x_server.domain.ports.opcua import (
+    DataValueDTO,
+    OpcUaDataChangeHandler,
+    OpcUaNodeInfo,
+    OpcUaReferenceTypeInfo,
+)
 from i3x_server.infrastructure.opcua.batching import chunked, halved_size, split_batch
 from i3x_server.infrastructure.opcua.browse import _gather_cancelled_on_failure, browse_tree
 from i3x_server.infrastructure.opcua.client import (
@@ -158,9 +163,13 @@ async def test_browse_tree_to_relationship_types_uses_type_names(monkeypatch: py
         ]
 
     async def browse_refs(
-        nodes: list[Any], max_nodes_per_browse: int, reference_type_id: int = 0
+        nodes: list[Any],
+        max_nodes_per_browse: int,
+        reference_type_id: int = 0,
+        browse_direction: ua.BrowseDirection = ua.BrowseDirection.Forward,
+        include_subtypes: bool = True,
     ) -> list[tuple[Any, list[ua.ReferenceDescription]]]:
-        del max_nodes_per_browse, reference_type_id
+        del max_nodes_per_browse, reference_type_id, browse_direction, include_subtypes
         output: list[tuple[Any, list[ua.ReferenceDescription]]] = []
         for node in nodes:
             source_id = node.nodeid.to_string()
@@ -206,12 +215,37 @@ async def test_browse_tree_to_relationship_types_uses_type_names(monkeypatch: py
     monkeypatch.setattr(client, "resolve_reference_type_supertype_browse_names", supertypes)
     model = await ModelBuilder(client).build()
     items = await ModelQueryService(client, model).get_relationship_types("http://opcfoundation.org/UA/")
-    assert {item["elementId"] for item in items} == {"HasEventSource", "EventSourceOf"}
+    forward_id = "nsu=http://opcfoundation.org/UA/;i=36"
+    inverse_id = f"opcua_inverse:{forward_id}"
+    assert {item["elementId"] for item in items} == {forward_id, inverse_id}
+    by_id = {item["elementId"]: item for item in items}
+    assert by_id[forward_id]["relationshipId"] == "HasEventSource"
+    assert by_id[inverse_id]["relationshipId"] == "EventSourceOf"
     assert {item["displayName"] for item in items} == {"HasEventSource", "EventSourceOf"}
+    assert by_id[forward_id]["reverseOf"] == inverse_id
+    assert by_id[inverse_id]["reverseOf"] == forward_id
+    assert all("inverseName" not in item for item in items)
     assert reads == ["i=36"]
-    assert model.graph_relationship_names == {"HasEventSource"}
-    assert sum("HasEventSource" in relationships for relationships in model.relationships_by_id.values()) == 2
-    assert sum("EventSourceOf" in relationships for relationships in model.relationships_by_id.values()) == 2
+    assert model.graph_relationship_names == {forward_id, inverse_id}
+    assert model.graph_relationship_inverse_by_id[forward_id] == inverse_id
+    assert (
+        sum(
+            1
+            for relationships in model.graph_related_by_id.values()
+            for relationship_id, _target_id in relationships
+            if relationship_id == forward_id
+        )
+        == 2
+    )
+    assert (
+        sum(
+            1
+            for relationships in model.graph_related_by_id.values()
+            for relationship_id, _target_id in relationships
+            if relationship_id == inverse_id
+        )
+        == 2
+    )
 
 
 @pytest.mark.asyncio
@@ -252,8 +286,10 @@ async def test_browse_tree_enforces_total_node_budget(monkeypatch: pytest.Monkey
         node_batch: list[Any],
         max_nodes_per_browse: int,
         reference_type_id: int = 0,
+        browse_direction: ua.BrowseDirection = ua.BrowseDirection.Forward,
     ) -> list[tuple[Any, list[Any]]]:
         del max_nodes_per_browse, reference_type_id
+        assert browse_direction == ua.BrowseDirection.Both
         return [(node, []) for node in node_batch]
 
     async def browse_children(node_batch: list[Any], max_nodes_per_browse: int) -> list[tuple[Any, list[Any]]]:
@@ -1311,6 +1347,7 @@ def test_reconnect_keeps_browse_metadata_as_stale_and_clears_limits() -> None:
     cast(Any, client).subscription_caps_cache = object()
     cast(Any, client).namespace_infos_cache = (1.0, ["old-ns"])
     cast(Any, client).object_type_cache = (1.0, ["old-type"])
+    cast(Any, client).reference_type_cache = (1.0, ["old-reference-type"])
 
     client.on_asyncua_reconnected(True)
 
@@ -1318,11 +1355,44 @@ def test_reconnect_keeps_browse_metadata_as_stale_and_clears_limits() -> None:
     assert cast(Any, client).subscription_caps_cache is None
     ns_cached_at, ns_value = cast(Any, client).namespace_infos_cache
     types_cached_at, types_value = cast(Any, client).object_type_cache
+    reference_types_cached_at, reference_types_value = cast(Any, client).reference_type_cache
     assert ns_value == ["old-ns"]
     assert types_value == ["old-type"]
+    assert reference_types_value == ["old-reference-type"]
     # Even with TTL 0 (never expire) the reconnect must force a refresh.
     assert not client.is_metadata_cache_entry_fresh(ns_cached_at)
     assert not client.is_metadata_cache_entry_fresh(types_cached_at)
+    assert not client.is_metadata_cache_entry_fresh(reference_types_cached_at)
+
+
+@pytest.mark.asyncio
+async def test_reference_type_catalog_load_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    expected = [
+        OpcUaReferenceTypeInfo(
+            node_id="ns=2;i=100",
+            browse_name="ConnectedTo",
+            display_name="Connected To",
+            namespace_uri="urn:references",
+            inverse_name="ConnectedFrom",
+            is_abstract=False,
+        )
+    ]
+    calls = 0
+
+    async def _load_reference_types() -> list[OpcUaReferenceTypeInfo]:
+        nonlocal calls
+        calls += 1
+        cast(Any, client).reference_type_cache = (time.perf_counter(), expected)
+        return expected
+
+    monkeypatch.setattr(client, "_load_reference_types", _load_reference_types)
+
+    first = await client.get_reference_types()
+    second = await client.get_reference_types()
+
+    assert first is second is expected
+    assert calls == 1
 
 
 @pytest.mark.asyncio

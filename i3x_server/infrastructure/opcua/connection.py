@@ -116,6 +116,7 @@ async def disconnect(client: OpcUaClient) -> None:
     client.limits_cache = None
     client.namespace_infos_cache = None
     client.object_type_cache = None
+    client.reference_type_cache = None
     client.subscription_caps_cache = None
     client.reset_metadata_dict_caches()
     logger.info("OPC UA disconnect finished endpoint=%s duration_s=%.3f", client.endpoint, perf_counter() - started)
@@ -181,6 +182,7 @@ def on_asyncua_reconnected(client: OpcUaClient, session_reused: bool) -> None:
     # block on a cold rebuild while the server is recovering from the reconnect.
     client.namespace_infos_cache = client.invalidate_metadata_entry(client.namespace_infos_cache)
     client.object_type_cache = client.invalidate_metadata_entry(client.object_type_cache)
+    client.reference_type_cache = client.invalidate_metadata_entry(client.reference_type_cache)
     client.reset_metadata_dict_caches()
     client.reconnect_session_recreated = client.reconnect_session_recreated or not session_reused
     logger.info(

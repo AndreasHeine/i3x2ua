@@ -87,7 +87,7 @@ _ROOT_OBJECT: dict[str, Any] = {
     "displayName": "Plant",
     "typeElementId": "type-asset",
     "isComposition": False,
-    "metadata": {"relationships": {"HasChildren": ["machine-01", "gone-branch"], "HasComponent": ["machine-01"]}},
+    "metadata": None,
 }
 
 _CHILD_OBJECT: dict[str, Any] = {
@@ -95,9 +95,7 @@ _CHILD_OBJECT: dict[str, Any] = {
     "displayName": "Mixer-01",
     "typeElementId": "type-machine",
     "isComposition": True,
-    # A component that references its own parent: discovery deduplicates it, but a
-    # recursive printer must not walk back into the root forever.
-    "metadata": {"relationships": {"HasChildren": ["asset-root"]}},
+    "metadata": None,
 }
 
 _OBJECT_TYPES: dict[str, dict[str, Any]] = {
@@ -140,7 +138,37 @@ def discovery_server() -> Iterator[str]:
             length = int(self.headers.get("content-length", "0"))
             element_ids: list[str] = json.loads(self.rfile.read(length).decode("utf-8")).get("elementIds", [])
 
-            if self.path.startswith("/v1/objects/list"):
+            if self.path.startswith("/v1/objects/related"):
+                results = []
+                for element_id in element_ids:
+                    if element_id == "asset-root":
+                        edges = [
+                            ("HasChildren", _CHILD_OBJECT),
+                            (
+                                "HasChildren",
+                                {**_CHILD_OBJECT, "elementId": "gone-branch", "displayName": "Gone"},
+                            ),
+                            ("HasComponent", _CHILD_OBJECT),
+                        ]
+                    elif element_id == "machine-01":
+                        edges = [("HasComponent", _ROOT_OBJECT)]
+                    else:
+                        edges = []
+                    results.append(
+                        {
+                            "elementId": element_id,
+                            "success": True,
+                            "result": [
+                                {
+                                    "sourceRelationship": relationship,
+                                    "object": target,
+                                }
+                                for relationship, target in edges
+                            ],
+                        }
+                    )
+                self._respond({"success": True, "results": results})
+            elif self.path.startswith("/v1/objects/list"):
                 results = [
                     {"elementId": element_id, "success": True, "result": _CHILD_OBJECT}
                     if element_id != "gone-branch"

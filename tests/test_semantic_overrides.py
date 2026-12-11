@@ -479,8 +479,8 @@ async def test_model_builder_applies_loaded_custom_profiles(tmp_path: Path) -> N
     assert identification_id in result.hierarchy_children_by_id[root_id]
     # A plain Variable child keeps its generic composition classification.
     assert result.composition_parent_by_id[temp_id] == root_id
-    assert result.relationships_by_id[root_id]["HasChildren"] == [identification_id]
-    assert result.relationships_by_id[root_id]["HasComponent"] == [temp_id]
+    assert result.i3x_hierarchy_relationships["HasChildren"][root_id] == [identification_id]
+    assert result.i3x_composition_relationships["HasComponent"][root_id] == [temp_id]
 
 
 def test_shipped_semantic_overrides_validate_and_extend_defaults() -> None:

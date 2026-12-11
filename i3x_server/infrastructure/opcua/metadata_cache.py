@@ -46,18 +46,19 @@ async def invalidate_model_metadata(client: OpcUaClient) -> None:
         tasks = [
             task
             for key, task in client.metadata_load_tasks.items()
-            if key in {"namespace_infos", "object_types"} and not task.done()
+            if key in {"namespace_infos", "object_types", "reference_types"} and not task.done()
         ]
         if not tasks:
             break
         await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
-    for key in ("namespace_infos", "object_types"):
+    for key in ("namespace_infos", "object_types", "reference_types"):
         task = client.metadata_load_tasks.get(key)
         if task is not None and task.done():
             del client.metadata_load_tasks[key]
     client.model_metadata_generation += 1
     client.namespace_infos_cache = None
     client.object_type_cache = None
+    client.reference_type_cache = None
     client.reset_metadata_dict_caches()
 
 

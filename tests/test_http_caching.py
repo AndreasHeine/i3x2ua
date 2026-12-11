@@ -16,7 +16,7 @@ from i3x_server.http_caching import (
 )
 from i3x_server.model.revision import compute_model_revision, model_revision
 from i3x_server.schemas.i3x import ModelNode
-from i3x_server.schemas.state import BuildResult
+from i3x_server.schemas.state import BuildResult, I3xSemanticDecision
 
 
 def _node(node_id: str, name: str = "Node", children: list[str] | None = None) -> ModelNode:
@@ -66,7 +66,8 @@ def test_model_revision_covers_fields_not_carried_by_nodes() -> None:
     assert compute_model_revision(_model(graph_relationship_display_name_by_id={"qualified": "ConnectedTo"})) != base
     assert compute_model_revision(
         _model(graph_relationship_inverse_by_id={"Monitors": "MonitoredBy"})
-    ) != compute_model_revision(_model(graph_relationship_inverse_by_id={"Monitors": "inverseOf_Monitors"}))
+    ) != compute_model_revision(_model(graph_relationship_inverse_by_id={"Monitors": "Monitors"}))
+    assert compute_model_revision(_model(graph_relationship_inverse_name_by_id={"Monitors": "MonitoredBy"})) != base
     assert compute_model_revision(
         _model(graph_relationship_namespace_by_id={"ConnectedTo": "urn:example:first"})
     ) != compute_model_revision(_model(graph_relationship_namespace_by_id={"ConnectedTo": "urn:example:second"}))
@@ -181,6 +182,25 @@ def test_post_gets_revision_header_without_etag(client: TestClient) -> None:
 
 
 def test_metrics_endpoint_is_not_etagged(client: TestClient) -> None:
-    response = client.get("/v1/model/metrics")
+    app = cast(Any, client.app)
+    model: BuildResult = app.state.model_cache
+    app.state.model_cache = dataclasses.replace(
+        model,
+        i3x_semantic_decisions=(
+            I3xSemanticDecision(
+                source_edge_id="edge-1",
+                plane="hierarchy",
+                relationship_id="HasChildren",
+                status="rejected_conflict",
+                diagnostic="Two equally prioritized hierarchy parents conflict.",
+            ),
+        ),
+        revision="",
+    )
+    response = client.get("/model/metrics")
 
     assert "etag" not in response.headers
+    semantic = response.json()["result"]["semanticMapping"]
+    assert semantic["decisionsByStatus"] == {"rejected_conflict": 1}
+    assert semantic["diagnosticCount"] == 1
+    assert semantic["diagnostics"][0]["sourceEdgeId"] == "edge-1"

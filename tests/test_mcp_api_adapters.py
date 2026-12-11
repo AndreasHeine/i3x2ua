@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -23,8 +24,10 @@ from i3x_server.api.mcp.resources import (
     MCP_MAPPING_GUIDE,
     MCP_MAPPING_GUIDE_URI,
     MCP_MODEL_OVERVIEW_URI,
+    _model_overview_content,
     _read_resource_content,
     _resource_catalog,
+    _root_resource_content,
 )
 from i3x_server.api.mcp.roots import _roots_catalog
 from i3x_server.api.mcp.tools import _tool_catalog
@@ -32,7 +35,7 @@ from i3x_server.application.state import GatewayState, install_gateway_state
 from i3x_server.mcp import McpToolDefinition
 from i3x_server.prompts.registry import PromptDefinition, PromptRegistry
 from i3x_server.schemas.i3x import ModelNode
-from i3x_server.schemas.state import BuildResult
+from i3x_server.schemas.state import BuildResult, I3xSemanticDecision, OpcUaGraphEdge
 
 
 def _request(state: dict[str, Any] | None = None) -> Request:
@@ -164,6 +167,9 @@ def test_read_resource_content_variants(tmp_path: Path, monkeypatch: pytest.Monk
     assert mapping_guide["mimeType"] == "text/markdown"
     assert mapping_guide["text"] == MCP_MAPPING_GUIDE
     assert "Plant -> Line -> Pump" in mapping_guide["text"]
+    assert "`HasEventSource` is" in mapping_guide["text"]
+    assert "interpreted as hierarchy" in mapping_guide["text"]
+    assert "`HasNotifier` remains graph-only" in mapping_guide["text"]
     identity_guide = _read_resource_content(request, MCP_IDENTITY_GUIDE_URI)
     assert identity_guide["mimeType"] == "text/markdown"
     assert identity_guide["text"] == MCP_IDENTITY_GUIDE
@@ -196,6 +202,111 @@ def test_read_resource_content_malformed_overrides_stays_sanitized(
     assert document["parseError"] == "mcp_overrides.json is not valid JSON"
     assert document["contents"] == raw
     assert "MCP overrides JSON parse failed" in caplog.text
+
+
+def test_model_overview_and_root_resource_include_graph_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = ModelNode(
+        id="root",
+        name="Root",
+        kind="asset",
+        source_node_id="ns=1;s=root",
+    )
+    model = BuildResult(
+        nodes_by_id={"root": root},
+        root_ids=["root", "missing"],
+        children_by_id={},
+        instances_by_type_id={},
+        property_to_node={},
+        action_to_method={},
+        namespace_uri_by_id={"root": "urn:root"},
+        element_id_by_expanded_node_id={"nsu=urn:test;s=root": "root"},
+        graph_relationship_inverse_by_id={"nsu=urn:test;i=1": "nsu=urn:test;i=2"},
+        opcua_graph_edges=(
+            OpcUaGraphEdge(
+                edge_id="forward",
+                source_node_id="ns=1;s=root",
+                target_node_id="ns=1;s=missing",
+                reference_type_id="ns=1;i=1",
+                reference_browse_name="Connects",
+                reference_type_namespace_uri="urn:test",
+                expanded_source_node_id="nsu=urn:test;s=root",
+                expanded_target_node_id="nsu=urn:test;s=missing",
+                expanded_reference_type_id="nsu=urn:test;i=1",
+            ),
+            OpcUaGraphEdge(
+                edge_id="reverse",
+                source_node_id="ns=1;s=other",
+                target_node_id="ns=1;s=root",
+                reference_type_id="ns=1;i=1",
+                reference_browse_name="Connects",
+                reference_type_namespace_uri="urn:test",
+                expanded_source_node_id="nsu=urn:test;s=other",
+                expanded_target_node_id="nsu=urn:test;s=root",
+                expanded_reference_type_id="nsu=urn:test;i=1",
+            ),
+            OpcUaGraphEdge(
+                edge_id="unrelated",
+                source_node_id="ns=1;s=other",
+                target_node_id="ns=1;s=another",
+                reference_type_id="ns=1;i=1",
+                reference_browse_name="Connects",
+                reference_type_namespace_uri="urn:test",
+                expanded_source_node_id="nsu=urn:test;s=other",
+                expanded_target_node_id="nsu=urn:test;s=another",
+                expanded_reference_type_id="nsu=urn:test;i=1",
+            ),
+        ),
+        i3x_semantic_decisions=(
+            I3xSemanticDecision("edge-1", "hierarchy", "HasChildren", "rejected_conflict", diagnostic="tie"),
+            I3xSemanticDecision("edge-2", "none", "VendorLink", "graph_only"),
+        ),
+    )
+    request = _request({"model_cache": model})
+
+    overview = json.loads(_model_overview_content(request)["text"])
+    assert overview["summary"]["semanticDecisionsByStatus"] == {"graph_only": 1, "rejected_conflict": 1}
+    assert overview["summary"]["semanticDiagnosticCount"] == 1
+    assert overview["semanticDiagnostics"][0]["message"] == "tie"
+    assert overview["summary"]["unresolvedOpcUaGraphEdges"] == 3
+    assert overview["roots"] == [
+        {
+            "uri": "i3x://roots/root",
+            "elementId": "root",
+            "displayName": "Root",
+            "kind": "asset",
+            "typeElementId": "asset",
+            "namespaceUri": "urn:root",
+        }
+    ]
+
+    root_data = json.loads(_root_resource_content(request, "i3x://roots/root")["text"])
+    assert [edge["sourceRelationship"] for edge in root_data["opcuaGraphEdges"]] == [
+        "nsu=urn:test;i=1",
+        "nsu=urn:test;i=2",
+    ]
+    assert root_data["opcuaGraphEdges"][0]["isUnresolved"] is True
+    assert root_data["opcuaGraphEdges"][1]["targetElementId"] is None
+
+    with pytest.raises(HTTPException):
+        _root_resource_content(request, "i3x://roots/missing")
+
+
+def test_root_resource_rejects_missing_overrides_file_and_invalid_jsonrpc_resource_params(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from i3x_server.api.mcp.resources import handle_resources_read
+
+    monkeypatch.setattr("i3x_server.api.mcp.resources._project_root", lambda: tmp_path)
+    request = _request()
+    with pytest.raises(HTTPException):
+        _read_resource_content(request, "i3x://mcp-overrides")
+
+    assert asyncio.run(handle_resources_read(request, 1, []))["error"]["code"] == -32602
+    assert asyncio.run(handle_resources_read(request, 2, {}))["error"]["code"] == -32602
+    assert asyncio.run(handle_resources_read(request, 3, {"uri": ""}))["error"]["code"] == -32602
 
 
 @pytest.mark.asyncio

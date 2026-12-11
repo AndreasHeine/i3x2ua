@@ -143,16 +143,15 @@ def discovery_server() -> Iterator[str]:
                 for element_id in element_ids:
                     if element_id == "asset-root":
                         edges = [
-                            ("HasChildren", "hierarchy", _CHILD_OBJECT),
+                            ("HasChildren", _CHILD_OBJECT),
                             (
                                 "HasChildren",
-                                "hierarchy",
                                 {**_CHILD_OBJECT, "elementId": "gone-branch", "displayName": "Gone"},
                             ),
-                            ("HasComponent", "composition", _CHILD_OBJECT),
+                            ("HasComponent", _CHILD_OBJECT),
                         ]
                     elif element_id == "machine-01":
-                        edges = [("HasComponent", "composition", _ROOT_OBJECT)]
+                        edges = [("HasComponent", _ROOT_OBJECT)]
                     else:
                         edges = []
                     results.append(
@@ -162,10 +161,9 @@ def discovery_server() -> Iterator[str]:
                             "result": [
                                 {
                                     "sourceRelationship": relationship,
-                                    "relationshipPlane": plane,
                                     "object": target,
                                 }
-                                for relationship, plane, target in edges
+                                for relationship, target in edges
                             ],
                         }
                     )

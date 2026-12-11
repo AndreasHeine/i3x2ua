@@ -342,12 +342,7 @@ class HistoricalValueResult(BaseModel):
 
 class RelatedObjectResult(BaseModel):
     sourceRelationship: str
-    relationshipPlane: Literal["opcuaGraph", "hierarchy", "composition"]
-    object: ObjectInstanceResponse | None = Field(
-        default=None,
-        description="Null only for an unresolved OPC UA edge explicitly requested with includeUnresolved.",
-    )
-    targetNodeId: str | None = None
+    object: ObjectInstanceResponse
 
 
 class GetObjectTypesRequest(BaseModel):
@@ -368,17 +363,11 @@ class GetObjectsRequest(BaseModel):
 
 
 class GetRelatedObjectsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     elementIds: list[str] = Field(min_length=1, max_length=MAX_BULK_ITEMS)
     relationshipType: str | None = None
-    relationshipPlane: Literal["opcuaGraph", "hierarchy", "composition"] | None = None
     includeMetadata: bool = False
-    includeUnresolved: bool = Field(
-        default=False,
-        description=(
-            "Include unresolved or namespace-unknown OPC UA source edges as an extension. "
-            "These entries may have a null object and a raw targetNodeId."
-        ),
-    )
 
 
 class GetObjectValueRequest(BaseModel):

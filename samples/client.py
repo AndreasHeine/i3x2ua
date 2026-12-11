@@ -6,8 +6,8 @@ this project's OPC UA-backed implementation):
 
   1. GET  /info                   - capability/health check
   2. GET  /objects?root=true      - seed native hierarchy roots
-  3. POST /objects/related       - batched breadth-first expansion across
-                                        explicitly labelled relationship planes
+  3. POST /objects/related       - batched breadth-first expansion using
+                                         standard relationship identities
   4. POST /objects/list           - refresh discovered objects in batches
   5. POST /objecttypes/query      - batched, cached type/schema resolution
   6. POST /objects/value          - batched value read, matched back to
@@ -58,6 +58,17 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 _BATCH_SIZE = 50  # keep request bodies small and avoid server-side partial-content limits
+_HIERARCHY_RELATIONSHIPS = {"HasParent", "HasChildren"}
+_COMPOSITION_RELATIONSHIPS = {"HasComponent", "ComponentOf"}
+
+
+def _relationship_plane(relationship_id: str) -> str:
+    """Infer the standard i3X plane; other registered IDs identify OPC UA graph types."""
+    if relationship_id in _HIERARCHY_RELATIONSHIPS:
+        return "hierarchy"
+    if relationship_id in _COMPOSITION_RELATIONSHIPS:
+        return "composition"
+    return "opcuaGraph"
 
 
 class I3XRequestError(Exception):
@@ -218,7 +229,7 @@ class I3XClient:
         return results
 
     def related_objects(self, element_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
-        """Batched relationship traversal; each edge declares its source projection."""
+        """Batched relationship traversal; standard relationship IDs identify native planes."""
         related_by_source: dict[str, list[dict[str, Any]]] = {}
         failures: list[str] = []
         for payload in self._batch_post("/objects/related", element_ids, {}):
@@ -284,7 +295,7 @@ class I3XClient:
                 obj.relationships_by_plane.clear()
                 for edge in edges_by_source.get(element_id, []):
                     relationship_id = edge["sourceRelationship"]
-                    plane = edge["relationshipPlane"]
+                    plane = _relationship_plane(relationship_id)
                     target_id = edge["object"]["elementId"]
                     obj.relationships_by_plane.setdefault(plane, {}).setdefault(relationship_id, []).append(target_id)
                     if plane == "hierarchy" and relationship_id == "HasChildren":

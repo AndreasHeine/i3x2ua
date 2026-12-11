@@ -119,11 +119,12 @@ async def test_event_source_edges_are_exposed_in_both_hierarchy_and_graph(client
     related = client.post("/v1/objects/related", json={"elementIds": [temperature]})
     assert related.status_code == 200
     edges = related.json()["results"][0]["result"]
-    assert {(item["sourceRelationship"], item["relationshipPlane"], item["object"]["elementId"]) for item in edges} == {
-        ("HasChildren", "hierarchy", alarm),
-        (_relationship_id(model, "HasEventSource"), "opcuaGraph", alarm),
-        (_relationship_id(model, "HasCondition"), "opcuaGraph", alarm),
+    assert {(item["sourceRelationship"], item["object"]["elementId"]) for item in edges} == {
+        ("HasChildren", alarm),
+        (_relationship_id(model, "HasEventSource"), alarm),
+        (_relationship_id(model, "HasCondition"), alarm),
     }
+    assert all("relationshipPlane" not in item for item in edges)
 
 
 @pytest.mark.asyncio

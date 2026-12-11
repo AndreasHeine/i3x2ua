@@ -71,7 +71,6 @@ def benchmark_server() -> Iterator[tuple[str, list[tuple[str, dict[str, Any]]]]]
                                     [
                                         {
                                             "sourceRelationship": "HasComponent",
-                                            "relationshipPlane": "composition",
                                             "object": {
                                                 "elementId": "property",
                                                 "displayName": "property",

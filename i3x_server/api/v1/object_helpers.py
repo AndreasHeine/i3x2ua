@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 
 from i3x_server.api.v1.contracts import (
     Namespace,
@@ -471,53 +471,17 @@ def _build_related_objects_for_node(
     namespace_infos: list[OpcUaNamespaceInfo],
     object_type_element_ids_by_node_id: dict[str, str],
     object_type_element_ids_by_source_type: dict[str, str],
-    relationship_plane_filter: str | None = None,
-    include_unresolved: bool = False,
 ) -> list[RelatedObjectResult]:
     """Objects related to a node, optionally narrowed to one relationship type."""
     related: list[RelatedObjectResult] = []
-    if relationship_plane_filter == "opcuaGraph":
-        relationship_map: dict[str, list[str]] = {}
-        for relationship_id, target_id in model.graph_related_by_id.get(node.id, []):
-            relationship_map.setdefault(relationship_id, []).append(target_id)
-    elif relationship_plane_filter == "hierarchy":
-        outgoing = model.i3x_hierarchy_relationships.get("HasChildren", {}).get(node.id, [])
-        incoming = model.i3x_hierarchy_relationships.get("HasParent", {}).get(node.id, [])
-        relationship_map = {}
-        if outgoing:
-            relationship_map["HasChildren"] = outgoing
-        if incoming:
-            relationship_map["HasParent"] = incoming
-    elif relationship_plane_filter == "composition":
-        outgoing = model.i3x_composition_relationships.get("HasComponent", {}).get(node.id, [])
-        incoming = model.i3x_composition_relationships.get("ComponentOf", {}).get(node.id, [])
-        relationship_map = {}
-        if outgoing:
-            relationship_map["HasComponent"] = outgoing
-        if incoming:
-            relationship_map["ComponentOf"] = incoming
-    else:
-        relationship_map = _relationships_for_node(model, node)
+    relationship_map = _relationships_for_node(model, node)
     for relationship_name, target_ids in relationship_map.items():
-        is_graph_relationship = (
-            relationship_plane_filter == "opcuaGraph" or relationship_name in model.graph_relationship_names
-        )
-        if (
-            is_graph_relationship
-            and not model.graph_relationship_namespace_by_id.get(relationship_name)
-            and not include_unresolved
-        ):
+        is_graph_relationship = relationship_name in model.graph_relationship_names
+        if is_graph_relationship and not model.graph_relationship_namespace_by_id.get(relationship_name):
             continue
         relationship = _relationship_type_for_name(relationship_name, node, model)
         if relationship_type_filter is not None and relationship.elementId != relationship_type_filter:
             continue
-        relationship_plane: Literal["opcuaGraph", "hierarchy", "composition"]
-        if is_graph_relationship:
-            relationship_plane = "opcuaGraph"
-        elif relationship_plane_filter == "hierarchy" or relationship_name in {"HasParent", "HasChildren"}:
-            relationship_plane = "hierarchy"
-        else:
-            relationship_plane = "composition"
         for target_id in target_ids:
             target = model.nodes_by_id.get(target_id)
             if target is None:
@@ -525,7 +489,6 @@ def _build_related_objects_for_node(
             related.append(
                 RelatedObjectResult(
                     sourceRelationship=relationship.elementId,
-                    relationshipPlane=relationship_plane,
                     object=_to_object_instance(
                         model,
                         target,
@@ -536,44 +499,4 @@ def _build_related_objects_for_node(
                     ),
                 )
             )
-    if include_unresolved and relationship_plane_filter in (None, "opcuaGraph"):
-        source_expanded_id = node.metadata.get("expandedNodeId")
-        if not isinstance(source_expanded_id, str):
-            source_expanded_id = next(
-                (
-                    expanded_id
-                    for expanded_id, element_id in model.element_id_by_expanded_node_id.items()
-                    if element_id == node.id
-                ),
-                None,
-            )
-        if source_expanded_id is not None:
-            for edge in model.opcua_graph_edges:
-                if edge.expanded_source_node_id == source_expanded_id:
-                    target_expanded_id = edge.expanded_target_node_id
-                    relationship_id = edge.expanded_reference_type_id
-                    target_node_id = edge.target_node_id
-                elif edge.expanded_target_node_id == source_expanded_id:
-                    target_expanded_id = edge.expanded_source_node_id
-                    relationship_id = model.graph_relationship_inverse_by_id.get(
-                        edge.expanded_reference_type_id,
-                        "",
-                    )
-                    target_node_id = edge.source_node_id
-                else:
-                    continue
-                if not relationship_id or target_expanded_id in model.element_id_by_expanded_node_id:
-                    continue
-                if not model.graph_relationship_namespace_by_id.get(relationship_id) and not include_unresolved:
-                    continue
-                if relationship_type_filter is not None and relationship_id != relationship_type_filter:
-                    continue
-                related.append(
-                    RelatedObjectResult(
-                        sourceRelationship=relationship_id,
-                        relationshipPlane="opcuaGraph",
-                        object=None,
-                        targetNodeId=target_node_id,
-                    )
-                )
     return related

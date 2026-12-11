@@ -659,7 +659,7 @@ def test_find_node_and_parent_helpers() -> None:
     assert object_helpers._parent_id_for_node(model, "asset-root") is None
 
 
-def test_related_objects_filter_relationship_planes_and_unresolved_source_edges() -> None:
+def test_related_objects_merge_projections_and_omit_unresolved_source_edges() -> None:
     model = _sample_model()
     root = model.nodes_by_id["asset-root"]
     relationship_id = "nsu=urn:graph;i=2"
@@ -723,45 +723,11 @@ def test_related_objects_filter_relationship_planes_and_unresolved_source_edges(
         object_type_element_ids_by_source_type={},
     )
     assert {item.sourceRelationship for item in related} == {"HasChildren", "HasComponent", relationship_id}
-
-    graph_only = object_helpers._build_related_objects_for_node(
-        model,
-        root,
-        relationship_type_filter=relationship_id,
-        include_metadata=False,
-        namespace_infos=[],
-        object_type_element_ids_by_node_id={},
-        object_type_element_ids_by_source_type={},
-        relationship_plane_filter="opcuaGraph",
-        include_unresolved=True,
-    )
-    assert len(graph_only) == 2
-    assert all(item.relationshipPlane == "opcuaGraph" for item in graph_only)
-    assert {item.targetNodeId for item in graph_only if item.object is None} == {"ns=1;s=missing"}
-
-    hierarchy = object_helpers._build_related_objects_for_node(
-        model,
-        root,
-        relationship_type_filter=None,
-        include_metadata=False,
-        namespace_infos=[],
-        object_type_element_ids_by_node_id={},
-        object_type_element_ids_by_source_type={},
-        relationship_plane_filter="hierarchy",
-    )
-    assert {item.sourceRelationship for item in hierarchy} == {"HasChildren"}
-
-    composition = object_helpers._build_related_objects_for_node(
-        model,
-        root,
-        relationship_type_filter=None,
-        include_metadata=False,
-        namespace_infos=[],
-        object_type_element_ids_by_node_id={},
-        object_type_element_ids_by_source_type={},
-        relationship_plane_filter="composition",
-    )
-    assert {item.sourceRelationship for item in composition} == {"HasComponent"}
+    assert {item.object.elementId for item in related if item.object is not None} == {
+        "asset-child",
+        "prop-a",
+    }
+    assert all("targetNodeId" not in item.model_dump() for item in related)
 
 
 def test_collect_value_component_nodes_respects_depth() -> None:

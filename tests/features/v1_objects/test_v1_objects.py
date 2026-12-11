@@ -79,11 +79,9 @@ def test_v1_objects_related_uses_separate_hierarchy_composition_and_graph_projec
     related = payload["results"][0]["result"]
     by_relationship = {item["sourceRelationship"]: item for item in related}
     assert by_relationship["HasChildren"]["object"]["elementId"] == "action-def"
-    assert by_relationship["HasChildren"]["relationshipPlane"] == "hierarchy"
     assert by_relationship["HasComponent"]["object"]["elementId"] == "property-abc"
-    assert by_relationship["HasComponent"]["relationshipPlane"] == "composition"
     assert by_relationship[graph_id]["object"]["elementId"] == "sensor-root"
-    assert by_relationship[graph_id]["relationshipPlane"] == "opcuaGraph"
+    assert all("relationshipPlane" not in item for item in related)
 
 
 def test_v1_objects_related_missing_element_item_includes_response_detail(client: TestClient) -> None:
@@ -152,14 +150,15 @@ def test_v1_objects_related_source_relationship_uses_element_id(
 
     response = client.post(
         "/v1/objects/related",
-        json={"elementIds": ["asset-root"], "relationshipPlane": "opcuaGraph"},
+        json={"elementIds": ["asset-root"]},
     )
 
     assert response.status_code == 200
     graph_edge = next(
-        item for item in response.json()["results"][0]["result"] if item["relationshipPlane"] == "opcuaGraph"
+        item for item in response.json()["results"][0]["result"] if item["sourceRelationship"] == relationship_id
     )
     assert graph_edge["sourceRelationship"] == relationship_id
+    assert "relationshipPlane" not in graph_edge
     registered = {item["elementId"] for item in client.get("/v1/relationshiptypes").json()["result"]}
     assert graph_edge["sourceRelationship"] in registered
 
@@ -193,7 +192,7 @@ def test_v1_objects_related_omits_unresolved_graph_endpoint_by_default(client: T
 
     response = client.post(
         "/v1/objects/related",
-        json={"elementIds": ["asset-root"], "relationshipPlane": "opcuaGraph"},
+        json={"elementIds": ["asset-root"]},
     )
 
     assert response.status_code == 200
@@ -204,19 +203,21 @@ def test_v1_objects_related_omits_unresolved_graph_endpoint_by_default(client: T
         "/v1/objects/related",
         json={
             "elementIds": ["asset-root"],
-            "relationshipPlane": "opcuaGraph",
             "includeUnresolved": True,
         },
     )
-    assert response.status_code == 200
-    edges = response.json()["results"][0]["result"]
-    unresolved = next(edge for edge in edges if edge["sourceRelationship"] == relationship_id)
-    assert unresolved["object"] is None
-    assert unresolved["targetNodeId"] == "ns=3;s=NotDiscovered"
-    assert unresolved["relationshipPlane"] == "opcuaGraph"
+    assert response.status_code == 400
+
+    schemas = client.get("/openapi.json").json()["components"]["schemas"]
+    assert "includeUnresolved" not in schemas["GetRelatedObjectsRequest"]["properties"]
+    assert "relationshipPlane" not in schemas["GetRelatedObjectsRequest"]["properties"]
+    related_result_schema = schemas["RelatedObjectResult"]
+    assert "object" in related_result_schema["required"]
+    assert "targetNodeId" not in related_result_schema["properties"]
+    assert "relationshipPlane" not in related_result_schema["properties"]
 
 
-def test_v1_objects_related_keeps_property_hierarchy_parent_in_hierarchy_plane(client: TestClient) -> None:
+def test_v1_objects_related_keeps_property_hierarchy_parent(client: TestClient) -> None:
     app = fastapi_app(client)
     model = app.state.model_cache
     model.i3x_hierarchy_relationships = {"HasParent": {"property-abc": ["asset-root"]}}
@@ -224,17 +225,16 @@ def test_v1_objects_related_keeps_property_hierarchy_parent_in_hierarchy_plane(c
 
     response = client.post(
         "/v1/objects/related",
-        json={"elementIds": ["property-abc"], "relationshipPlane": "hierarchy"},
+        json={"elementIds": ["property-abc"]},
     )
 
     assert response.status_code == 200
     edge = response.json()["results"][0]["result"][0]
     assert edge["sourceRelationship"] == "HasParent"
-    assert edge["relationshipPlane"] == "hierarchy"
     assert edge["object"]["elementId"] == "asset-root"
 
 
-def test_v1_objects_related_hides_namespace_unknown_graph_types_unless_requested(client: TestClient) -> None:
+def test_v1_objects_related_omits_namespace_unknown_graph_types(client: TestClient) -> None:
     app = fastapi_app(client)
     model = app.state.model_cache
     relationship_id = "ns=9;i=5001"
@@ -254,14 +254,19 @@ def test_v1_objects_related_hides_namespace_unknown_graph_types_unless_requested
         "/v1/objects/related",
         json={"elementIds": ["asset-root"], "includeUnresolved": True},
     )
-    assert response.status_code == 200
-    edge = next(
-        item for item in response.json()["results"][0]["result"] if item["sourceRelationship"] == relationship_id
-    )
-    assert edge["object"]["elementId"] == "sensor-root"
+    assert response.status_code == 400
 
     registered_ids = {item["elementId"] for item in client.get("/v1/relationshiptypes").json()["result"]}
     assert relationship_id not in registered_ids
+
+
+def test_v1_objects_related_rejects_nonstandard_relationship_plane_filter(client: TestClient) -> None:
+    response = client.post(
+        "/v1/objects/related",
+        json={"elementIds": ["asset-root"], "relationshipPlane": "opcuaGraph"},
+    )
+
+    assert response.status_code == 400
 
 
 def test_v1_objects_list_include_metadata_uses_expanded_source_type_id(client: TestClient) -> None:

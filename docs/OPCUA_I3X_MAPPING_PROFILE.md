@@ -228,19 +228,16 @@ retained in the OPC UA source graph but is not published as an i3X RelationshipT
 i3X contract has no representation for an unknown namespace, and the gateway does not
 assign one speculatively.
 
-`POST /v1/objects/related` includes all available, fully representable projections and labels
-each edge with `relationshipPlane`: `opcuaGraph`, `hierarchy`, or `composition`. A request may
-set `relationshipPlane` to select one projection. Graph `sourceRelationship` values are the
-registered canonical `elementId`; native relationships use native i3X element IDs. Object
+`POST /v1/objects/related` includes all available, fully representable projections using the
+standard `sourceRelationship` and `object` fields. Graph `sourceRelationship` values are the
+registered canonical `elementId`; native relationships use native i3X element IDs. The four
+native relationship IDs distinguish hierarchy (`HasParent`/`HasChildren`) from composition
+(`HasComponent`/`ComponentOf`); OPC UA graph types use their canonical ExpandedNodeIds. Object
 instance metadata does not contain a mixed relationship map. Clients navigate using
 `/objects/related`; `parentId` is a hierarchy convenience field, not a substitute for the
 explicit `HasParent` relationship. By default, graph edges whose endpoint is outside the
 discovered object scope or whose ReferenceType namespace is unresolved are omitted from this
 i3X response so every returned entry contains a full object and a registered RelationshipType.
-The non-standard request option `includeUnresolved: true` opts into those source-graph
-extensions. An unresolved endpoint then has `object: null` and includes its raw `targetNodeId`;
-an edge with an unknown namespace may have a full object but its relationship type is not
-registered in the i3X namespace catalog.
 
 MCP tools use the same validated model and identify the original graph plane as
 `opcuaGraph`; hierarchy and composition remain separate. MCP does not run its own semantic
@@ -257,10 +254,9 @@ The source graph covers references returned for nodes reachable from configured 
 roots under the existing browse-tree discovery policy. Both forward and inverse
 ReferenceDescriptions are captured for discovered nodes. A reference to an undiscovered
 endpoint is preserved as an unresolved graph edge. The standard i3X related-object response
-omits it; REST callers may request the non-standard `includeUnresolved` extension, and MCP
-root resources expose the raw edge directly. The implementation does not claim that references
-from unbrowsed nodes or outside configured roots have been discovered. This deployment scope
-does not change any configuration format.
+omits it; MCP root resources can expose the raw edge directly. The implementation does not
+claim that references from unbrowsed nodes or outside configured roots have been discovered.
+This deployment scope does not change any configuration format.
 
 ## Current Output Shape
 

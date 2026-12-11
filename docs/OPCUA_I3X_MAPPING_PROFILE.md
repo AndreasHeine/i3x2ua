@@ -182,10 +182,10 @@ semantic classification; changing a semantic profile can change only the native 
 hierarchy/composition decisions, not the captured OPC UA graph.
 
 1. **OPC UA source graph** — each unique discovered ReferenceType edge is stored once in
-   its canonical forward direction. The record retains the original indexed source,
-   target, and ReferenceType NodeIds, their ExpandedNodeId forms when resolvable, the
-   ReferenceType namespace URI, BrowseName, and InverseName. `ReferenceDescription.IsForward`
-   normalizes both browse directions to the reference's canonical forward orientation;
+   its canonical forward direction. The record retains the source and target NodeIds in
+   that orientation, the ReferenceType NodeId spelling as observed, ExpandedNodeId forms
+   when resolvable, and ReferenceType namespace URI, BrowseName, and InverseName.
+   `ReferenceDescription.IsForward` normalizes both browse directions to the canonical orientation;
    observations are deduplicated using `(forward source, forward target,
    ReferenceType ExpandedNodeId)`. Multiple ReferenceTypes between the same endpoints
    remain distinct. An endpoint outside the discovered node scope is retained as an edge
@@ -204,14 +204,17 @@ The generic profile uses ReferenceType lineage and target NodeClass, with specia
 profiles and existing semantic overrides taking precedence. Profiles classify edges only;
 they do not decide whether a discovered OPC UA edge is retained. When no semantic rule
 applies, the edge remains graph-only and is reported as such in the decision data.
+Under the built-in generic profile, `HasEventSource` is interpreted as hierarchy and
+`HasNotifier` as graph-only. These are semantic classifications, not fallback-parent rules;
+the original OPC UA source edges remain in the graph in either case.
 
 ### Reference identity and API contracts
 
 An OPC UA graph RelationshipType `elementId` is the canonical ExpandedNodeId of its
 ReferenceType (for example `nsu=http://opcfoundation.org/UA/;i=35`). It is not a BrowseName
 or a display label. `relationshipId` is the ReferenceType BrowseName; `displayName` uses
-the ReferenceType DisplayName when available. If a reciprocal ReferenceType declaration exists,
-`reverseOf` uses that declaration's canonical ExpandedNodeId. Otherwise, the server registers a
+the ReferenceType DisplayName when available. If a unique reciprocal ReferenceType is
+discovered, `reverseOf` uses that type's canonical ExpandedNodeId. Otherwise, the server registers a
 synthetic inverse RelationshipType with an `elementId` of
 `opcua_inverse:<forward ExpandedNodeId>` and sets each type's `reverseOf` to the other's
 `elementId`. Its `relationshipId` and `displayName` use the OPC UA `InverseName` when present,

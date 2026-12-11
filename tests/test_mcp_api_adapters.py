@@ -167,6 +167,9 @@ def test_read_resource_content_variants(tmp_path: Path, monkeypatch: pytest.Monk
     assert mapping_guide["mimeType"] == "text/markdown"
     assert mapping_guide["text"] == MCP_MAPPING_GUIDE
     assert "Plant -> Line -> Pump" in mapping_guide["text"]
+    assert "`HasEventSource` is" in mapping_guide["text"]
+    assert "interpreted as hierarchy" in mapping_guide["text"]
+    assert "`HasNotifier` remains graph-only" in mapping_guide["text"]
     identity_guide = _read_resource_content(request, MCP_IDENTITY_GUIDE_URI)
     assert identity_guide["mimeType"] == "text/markdown"
     assert identity_guide["text"] == MCP_IDENTITY_GUIDE

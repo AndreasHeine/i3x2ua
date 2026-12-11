@@ -105,9 +105,11 @@ have their own indexes. The graph registry maps ExpandedNodeId-based OPC UA rela
 identities to namespace/member metadata and is independent of semantic profiles.
 
 Builder-produced hierarchy and composition indexes are derived once with the model
-snapshot. Consumers should treat the projection maps as read-only and use the explicit
-plane when traversing or serializing edges. OPC UA graph edges preserve unresolved
-endpoints without creating placeholder model nodes.
+snapshot. Consumers should treat the projection maps as read-only. Internal model
+consumers and MCP navigation select an explicit plane; the standard REST related-object
+response combines representable edges using only `sourceRelationship` and `object`.
+OPC UA graph edges preserve unresolved endpoints without creating placeholder model nodes;
+those edges are omitted from the i3X related-object response.
 
 ModelNode metadata and `applied_profile_ids_by_id` share one profile-ID list per node,
 without sharing mutable lists between different nodes.

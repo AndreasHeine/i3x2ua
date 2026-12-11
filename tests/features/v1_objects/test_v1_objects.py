@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
 from fastapi.testclient import TestClient
 
 from i3x_server.schemas.i3x import ModelNode
@@ -131,6 +134,35 @@ def test_v1_objects_related_graph_relationships_appear_in_result(client: TestCli
     relationship_types = {item["sourceRelationship"] for item in related}
     assert "Monitors" in relationship_types
     assert "ConnectedTo" in relationship_types
+
+
+def test_v1_objects_related_source_relationship_uses_element_id(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = fastapi_app(client)
+    app.state.model_cache.relationships_by_id = {
+        "asset-root": {"urn:references:ConnectedTo": ["sensor-root"]},
+        "sensor-root": {},
+    }
+    app.state.model_cache.graph_relationship_names = {"urn:references:ConnectedTo"}
+    app.state.model_cache.graph_relationship_namespace_by_id = {"urn:references:ConnectedTo": "urn:references"}
+    app.state.model_cache.graph_relationship_display_name_by_id = {"urn:references:ConnectedTo": "ConnectedTo"}
+    app.state.model_cache.graph_relationship_inverse_by_id = {
+        "urn:references:ConnectedTo": "inverseOf_urn:references:ConnectedTo"
+    }
+    monkeypatch.setattr(
+        "i3x_server.api.v1.object_helpers._relationship_type_for_name",
+        lambda name, node: SimpleNamespace(elementId=name, displayName=f"Friendly {name}"),
+    )
+
+    response = client.post("/v1/objects/related", json={"elementIds": ["asset-root"]})
+
+    assert response.status_code == 200
+    edge = response.json()["results"][0]["result"][0]
+    assert edge["sourceRelationship"] == "urn:references:ConnectedTo"
+    registered = {item["elementId"] for item in client.get("/v1/relationshiptypes").json()["result"]}
+    assert edge["sourceRelationship"] in registered
 
 
 def test_v1_objects_list_include_metadata_uses_expanded_source_type_id(client: TestClient) -> None:

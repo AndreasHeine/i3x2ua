@@ -470,6 +470,38 @@ def test_map_nodes_records_machinery_evidence_and_keeps_hasaddin_hierarchy() -> 
     assert mapping.mapping_confidence_by_id[machine_id] == "high"
 
 
+def test_reference_graph_uses_expanded_node_ids_for_ua_graph_relationships() -> None:
+    nodes = [_node("ns=0;i=1"), _node("ns=0;i=2")]
+    nodes[0].outgoing_references = [
+        OpcUaReferenceInfo(
+            target_node_id="ns=0;i=2",
+            reference_type_id="nsu=http://opcfoundation.org/UA/;i=9006",
+            reference_browse_name="HasCondition",
+            reference_inverse_name="IsConditionOf",
+        )
+    ]
+    nodes[1].outgoing_references = [
+        OpcUaReferenceInfo(
+            target_node_id="ns=0;i=1",
+            reference_type_id="nsu=http://opcfoundation.org/UA/;i=9007",
+            reference_browse_name="IsConditionOf",
+            reference_inverse_name="HasCondition",
+        )
+    ]
+
+    graph = _graph(nodes)
+    source_id = graph.mapped_id_by_source["ns=0;i=1"]
+    target_id = graph.mapped_id_by_source["ns=0;i=2"]
+
+    forward_id = "nsu=http://opcfoundation.org/UA/;i=9006"
+    inverse_id = "nsu=http://opcfoundation.org/UA/;i=9007"
+    assert graph.graph_relationship_names == {forward_id, inverse_id}
+    assert graph.relationships_by_id[source_id][forward_id] == [target_id]
+    assert graph.relationships_by_id[target_id][inverse_id] == [source_id]
+    assert graph.graph_relationship_inverse_by_id[forward_id] == inverse_id
+    assert graph.graph_relationship_inverse_by_id[inverse_id] == forward_id
+
+
 def test_reference_graph_turns_extra_hierarchy_parents_into_organized_by_edges() -> None:
     nodes = [_node("ns=0;i=1"), _node("ns=0;i=2"), _node("ns=0;i=3")]
     nodes[0].outgoing_references = [OpcUaReferenceInfo("ns=0;i=3", "i=35", "Organizes")]

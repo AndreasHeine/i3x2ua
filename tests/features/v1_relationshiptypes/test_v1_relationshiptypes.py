@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from i3x_server.domain.ports.opcua import OpcUaReferenceTypeInfo
 from tests.conftest import fastapi_app
 
 
@@ -73,6 +74,45 @@ def test_relationship_namespace_filter_and_id_query(client: TestClient, namespac
         client.get("/v1/relationshiptypes", params={"namespaceUri": "https://opcfoundation.org/UA/"}).json()["result"]
         == []
     )
+
+
+def test_relationshiptypes_include_unused_safe_reference_type_declarations(client: TestClient) -> None:
+    app = fastapi_app(client)
+    app.state.opcua_client.reference_types = [
+        OpcUaReferenceTypeInfo(
+            node_id="ns=2;i=501",
+            expanded_node_id="nsu=urn:routes;i=501",
+            browse_name="RoutesTo",
+            display_name="Routes To",
+            namespace_uri="urn:routes",
+            inverse_name="RoutedFrom",
+            is_abstract=False,
+            supertype_browse_names=("NonHierarchicalReferences", "References"),
+        ),
+        OpcUaReferenceTypeInfo(
+            node_id="ns=2;i=502",
+            expanded_node_id="nsu=urn:routes;i=502",
+            browse_name="RoutedFrom",
+            display_name="Routed From",
+            namespace_uri="urn:routes",
+            inverse_name="RoutesTo",
+            is_abstract=False,
+            supertype_browse_names=("NonHierarchicalReferences", "References"),
+        ),
+    ]
+
+    relationship_response = client.get("/v1/relationshiptypes", params={"namespaceUri": "urn:routes"})
+    namespace_response = client.get("/v1/namespaces")
+
+    assert relationship_response.status_code == namespace_response.status_code == 200
+    relationships = {item["elementId"]: item for item in relationship_response.json()["result"]}
+    assert set(relationships) == {"nsu=urn:routes;i=501", "nsu=urn:routes;i=502"}
+    assert relationships["nsu=urn:routes;i=501"]["relationshipId"] == "RoutesTo"
+    assert relationships["nsu=urn:routes;i=501"]["reverseOf"] == "nsu=urn:routes;i=502"
+    assert relationships["nsu=urn:routes;i=502"]["relationshipId"] == "RoutedFrom"
+    assert relationships["nsu=urn:routes;i=502"]["reverseOf"] == "nsu=urn:routes;i=501"
+    assert relationships["nsu=urn:routes;i=501"]["displayName"] == "Routes To"
+    assert "urn:routes" in {item["uri"] for item in namespace_response.json()["result"]}
 
 
 def test_relationship_namespace_change_invalidates_etag(client: TestClient) -> None:

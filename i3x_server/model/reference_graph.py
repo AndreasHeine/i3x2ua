@@ -142,18 +142,24 @@ def build_reference_graph(
     event_source_candidate_parents_by_child: dict[str, set[str]] = {}
     graph_related_by_source: dict[str, list[tuple[str, str, str]]] = {}
     graph_namespaces_by_name: dict[str, set[str]] = {}
+    graph_relationship_ids_by_name: dict[tuple[str, str], str] = {}
     graph_inverse_names_by_name: dict[tuple[str, str], str] = {}
 
-    def register_graph_relationship(name: str, reference_type_id: str | None) -> str:
-        namespace_uri: str | None
+    def register_graph_relationship(name: str, reference_type_id: str | None) -> tuple[str, str]:
         if reference_type_id is None:
+            relationship_id = name
             namespace_uri = I3X_NAMESPACE_URI
-        else:
-            namespace_uri = namespace_uri_from_expanded_node_id(expanded_node_id(reference_type_id, namespace_infos))
-            if namespace_uri is None:
-                raise ValueError(f"Cannot resolve namespace for reference type {reference_type_id!r}")
+            graph_namespaces_by_name.setdefault(name, set()).add(namespace_uri)
+            graph_relationship_ids_by_name[(name, namespace_uri)] = relationship_id
+            return namespace_uri, relationship_id
+        expanded_reference_type_id = expanded_node_id(reference_type_id, namespace_infos)
+        namespace_uri = namespace_uri_from_expanded_node_id(expanded_reference_type_id)
+        if namespace_uri is None:
+            raise ValueError(f"Cannot resolve namespace for reference type {reference_type_id!r}")
+        relationship_id = expanded_reference_type_id
         graph_namespaces_by_name.setdefault(name, set()).add(namespace_uri)
-        return namespace_uri
+        graph_relationship_ids_by_name[(name, namespace_uri)] = relationship_id
+        return namespace_uri, relationship_id
 
     parent_id_by_source: dict[str, str | None] = {}
 
@@ -241,14 +247,17 @@ def build_reference_graph(
                     reference_supertypes_by_id.get(reference_type_id) if reference_type_id is not None else None,
                 ):
                     event_source_candidate_parents_by_child.setdefault(child_id, set()).add(source_id)
-                reference_namespace = register_graph_relationship(relationship_name, reference_type_id)
+                reference_namespace, relationship_id = register_graph_relationship(
+                    relationship_name,
+                    reference_type_id,
+                )
                 if isinstance(reference_inverse_name, str) and reference_inverse_name:
                     graph_inverse_names_by_name.setdefault(
-                        (relationship_name, reference_namespace),
+                        (relationship_id, reference_namespace),
                         reference_inverse_name,
                     )
                 graph_related_by_source.setdefault(source_id, []).append(
-                    (relationship_name, reference_namespace, child_id)
+                    (relationship_id, reference_namespace, child_id)
                 )
 
     hierarchy_parent_by_id: dict[str, str] = {}
@@ -309,28 +318,19 @@ def build_reference_graph(
             hierarchy_children_by_id[parent_id].append(child_id)
             break
 
-    graph_relationship_ids: dict[tuple[str, str], str] = {}
+    graph_relationship_ids: dict[tuple[str, str], str] = dict(graph_relationship_ids_by_name)
     graph_relationship_namespace_by_id: dict[str, str] = {}
     graph_relationship_display_name_by_id: dict[str, str] = {}
     for name, namespaces in sorted(graph_namespaces_by_name.items()):
-        qualify = (
-            len(namespaces) > 1
-            or name in {"HasParent", "HasChildren", "HasComponent", "ComponentOf"}
-            or name.startswith("inverseOf_")
-            or ":" in name
-        )
         for namespace_uri in sorted(namespaces):
-            relationship_id = f"{namespace_uri}:{name}" if qualify else name
+            relationship_id = graph_relationship_ids[(name, namespace_uri)]
             if relationship_id in graph_relationship_namespace_by_id:
-                raise ValueError(f"Expanded qualified relationship ID {relationship_id!r} is ambiguous")
-            graph_relationship_ids[(name, namespace_uri)] = relationship_id
+                raise ValueError(f"Expanded relationship ID {relationship_id!r} is ambiguous")
             graph_relationship_namespace_by_id[relationship_id] = namespace_uri
             graph_relationship_display_name_by_id[relationship_id] = name
     graph_relationship_names = set(graph_relationship_namespace_by_id)
     graph_related_by_id = {
-        source_id: [
-            (graph_relationship_ids[(name, namespace_uri)], target_id) for name, namespace_uri, target_id in entries
-        ]
+        source_id: [(relationship_id, target_id) for relationship_id, _namespace_uri, target_id in entries]
         for source_id, entries in graph_entries_by_id.items()
     }
 
@@ -349,10 +349,8 @@ def build_reference_graph(
     # only for mutual pairs, and reverse-only ids stay unique per forward relationship.
     graph_ids_by_direction: dict[tuple[str, str], set[str]] = {}
     for source_id, entries in graph_entries_by_id.items():
-        for name, namespace_uri, target_id in entries:
-            graph_ids_by_direction.setdefault((source_id, target_id), set()).add(
-                graph_relationship_ids[(name, namespace_uri)]
-            )
+        for relationship_id, _namespace_uri, target_id in entries:
+            graph_ids_by_direction.setdefault((source_id, target_id), set()).add(relationship_id)
 
     graph_relationship_inverse_by_id = _derive_graph_inverses(
         graph_related_by_id=graph_related_by_id,
@@ -457,7 +455,7 @@ def _derive_graph_inverses(
             if forward_namespace is None:
                 candidates[relationship_id] = None
                 continue
-            attribute_inverse = graph_inverse_names_by_name.get((forward_display, forward_namespace))
+            attribute_inverse = graph_inverse_names_by_name.get((relationship_id, forward_namespace))
             if not attribute_inverse or attribute_inverse == forward_display:
                 candidates[relationship_id] = None
                 continue
@@ -470,9 +468,7 @@ def _derive_graph_inverses(
                 candidates[relationship_id] = None
                 continue
             raw_inverse_names[relationship_id] = attribute_inverse
-            candidates[relationship_id] = graph_relationship_ids.get(
-                (attribute_inverse, forward_namespace), attribute_inverse
-            )
+            candidates[relationship_id] = f"inverseOf_{relationship_id}"
 
     inverse_by_id: dict[str, str] = {}
     claimed = set(graph_relationship_namespace_by_id)

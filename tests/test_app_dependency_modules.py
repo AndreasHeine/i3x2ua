@@ -88,13 +88,14 @@ async def test_model_query_services_share_namespace_snapshot_cache() -> None:
     assert first._namespace_cache is second._namespace_cache is get_namespace_snapshot(request)
 
     namespaces = await first.get_namespaces()
-    assert [namespace.uri for namespace in namespaces] == ["urn:one"]
-    assert await second.get_namespaces() == namespaces
+    assert [namespace.uri for namespace in namespaces] == ["urn:one", "https://cesmii.org/i3x"]
+    assert [item.model_dump() for item in await second.get_namespaces()] == [item.model_dump() for item in namespaces]
 
-    # A new list object from the client (refresh/reconnect) re-resolves the snapshot.
+    # A new list object from the client (refresh/reconnect) re-resolves the upstream snapshot,
+    # while the model-derived i3X namespace remains in the published namespace list.
     client.infos = [OpcUaNamespaceInfo(uri="urn:two", display_name="Two")]
     refreshed = await second.get_namespaces()
-    assert [namespace.uri for namespace in refreshed] == ["urn:two"]
+    assert [namespace.uri for namespace in refreshed] == ["urn:two", "https://cesmii.org/i3x"]
     assert fetches == 3
 
     infos = await get_namespace_snapshot(request).infos(typed_client)

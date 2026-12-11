@@ -102,6 +102,20 @@ class OpcUaReferenceInfo:
     reference_inverse_name: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OpcUaReferenceTypeInfo:
+    """Declaration metadata for one ReferenceType in the address space."""
+
+    node_id: str
+    browse_name: str
+    display_name: str
+    namespace_uri: str | None
+    inverse_name: str | None
+    is_abstract: bool | None
+    supertype_browse_names: tuple[str, ...] = ()
+    expanded_node_id: str | None = None
+
+
 @dataclass(slots=True)
 class OpcUaObjectTypeInfo:
     node_id: str
@@ -301,6 +315,8 @@ class OpcUaClientProtocol(Protocol):
 
     async def get_object_types(self) -> list[OpcUaObjectTypeInfo]: ...
 
+    async def get_reference_types(self) -> list[OpcUaReferenceTypeInfo]: ...
+
     async def get_operational_limits(self) -> OpcUaOperationalLimits: ...
 
     async def get_subscription_capabilities(self) -> OpcUaSubscriptionCapabilities: ...
@@ -392,6 +408,7 @@ __all__ = [
     "OpcUaObjectTypeMemberInfo",
     "OpcUaOperationalLimits",
     "OpcUaReferenceInfo",
+    "OpcUaReferenceTypeInfo",
     "OpcUaRequestMetrics",
     "OpcUaRuntimeMetrics",
     "OpcUaSubscriptionCapabilities",

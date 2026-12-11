@@ -585,7 +585,7 @@ def _build_related_objects_for_node(
                 continue
             related.append(
                 RelatedObjectResult(
-                    sourceRelationship=relationship.displayName,
+                    sourceRelationship=relationship.elementId,
                     object=_to_object_instance(
                         model,
                         target,

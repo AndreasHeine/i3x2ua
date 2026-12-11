@@ -19,7 +19,12 @@ from asyncua.ua.status_codes import StatusCodes
 from asyncua.ua.uaerrors import UaError, UaStatusCodeError
 
 from i3x_server.application.services.model_query import ModelQueryService
-from i3x_server.domain.ports.opcua import DataValueDTO, OpcUaDataChangeHandler, OpcUaNodeInfo
+from i3x_server.domain.ports.opcua import (
+    DataValueDTO,
+    OpcUaDataChangeHandler,
+    OpcUaNodeInfo,
+    OpcUaReferenceTypeInfo,
+)
 from i3x_server.infrastructure.opcua.batching import chunked, halved_size, split_batch
 from i3x_server.infrastructure.opcua.browse import _gather_cancelled_on_failure, browse_tree
 from i3x_server.infrastructure.opcua.client import (
@@ -1311,6 +1316,7 @@ def test_reconnect_keeps_browse_metadata_as_stale_and_clears_limits() -> None:
     cast(Any, client).subscription_caps_cache = object()
     cast(Any, client).namespace_infos_cache = (1.0, ["old-ns"])
     cast(Any, client).object_type_cache = (1.0, ["old-type"])
+    cast(Any, client).reference_type_cache = (1.0, ["old-reference-type"])
 
     client.on_asyncua_reconnected(True)
 
@@ -1318,11 +1324,44 @@ def test_reconnect_keeps_browse_metadata_as_stale_and_clears_limits() -> None:
     assert cast(Any, client).subscription_caps_cache is None
     ns_cached_at, ns_value = cast(Any, client).namespace_infos_cache
     types_cached_at, types_value = cast(Any, client).object_type_cache
+    reference_types_cached_at, reference_types_value = cast(Any, client).reference_type_cache
     assert ns_value == ["old-ns"]
     assert types_value == ["old-type"]
+    assert reference_types_value == ["old-reference-type"]
     # Even with TTL 0 (never expire) the reconnect must force a refresh.
     assert not client.is_metadata_cache_entry_fresh(ns_cached_at)
     assert not client.is_metadata_cache_entry_fresh(types_cached_at)
+    assert not client.is_metadata_cache_entry_fresh(reference_types_cached_at)
+
+
+@pytest.mark.asyncio
+async def test_reference_type_catalog_load_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = OpcUaClient(endpoint="opc.tcp://localhost:4840")
+    expected = [
+        OpcUaReferenceTypeInfo(
+            node_id="ns=2;i=100",
+            browse_name="ConnectedTo",
+            display_name="Connected To",
+            namespace_uri="urn:references",
+            inverse_name="ConnectedFrom",
+            is_abstract=False,
+        )
+    ]
+    calls = 0
+
+    async def _load_reference_types() -> list[OpcUaReferenceTypeInfo]:
+        nonlocal calls
+        calls += 1
+        cast(Any, client).reference_type_cache = (time.perf_counter(), expected)
+        return expected
+
+    monkeypatch.setattr(client, "_load_reference_types", _load_reference_types)
+
+    first = await client.get_reference_types()
+    second = await client.get_reference_types()
+
+    assert first is second is expected
+    assert calls == 1
 
 
 @pytest.mark.asyncio

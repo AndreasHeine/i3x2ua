@@ -218,20 +218,31 @@ This fallback changes `parentId`, `HasParent`/`HasChildren`, browse paths, and r
 listings for otherwise parentless event-source targets. Existing structural and
 composition parents are never displaced.
 
-`GET /v1/relationshiptypes` lists the mapped relationship vocabulary, not every
-ReferenceType declared by the upstream server. The four built-in relationships
-(`HasParent`, `HasChildren`, `HasComponent`, and `ComponentOf`) belong to
-`https://cesmii.org/i3x`. Discovered graph relationships retain the namespace of
-their OPC UA ReferenceType, resolved from its NodeId and the namespace table
-(or directly from an expanded NodeId). Namespace zero is
-`http://opcfoundation.org/UA/`, not its HTTPS variant. Generated inverse
-relationships inherit the forward relationship's namespace; the synthetic
-secondary-parent relationship `OrganizedBy` belongs to the i3X namespace.
-Relationship names come from the ReferenceType node's `BrowseName`, read using
-`ReferenceDescription.ReferenceTypeId`, not from `ReferenceDescription.BrowseName`
-(which names the target object). ReferenceType names are batch-read once per
-distinct type during each model browse; failed or empty names abort the browse
-rather than exposing target-object names as relationship types.
+`GET /v1/relationshiptypes` lists the built-in i3X relationship vocabulary,
+graph relationships present in the mapped model, and safe concrete
+non-hierarchical ReferenceType declarations discovered in the upstream server,
+even when a declaration has no current edges. Abstract types, structural
+hierarchy/composition families, and type-metadata references are not exposed as
+raw graph relationships; the structural families are represented by i3X's
+`HasParent`/`HasChildren` and `HasComponent`/`ComponentOf` types. The four
+built-in relationships belong to `https://cesmii.org/i3x`. Graph and catalog
+relationship types retain the namespace of their OPC UA ReferenceType, resolved
+from its NodeId and the namespace table (or directly from an expanded NodeId).
+Namespace zero is `http://opcfoundation.org/UA/`, not its HTTPS variant.
+Generated inverse relationships inherit the forward relationship's namespace;
+the synthetic secondary-parent relationship `OrganizedBy` belongs to the i3X
+namespace. Browse relationship names come from the ReferenceType node's
+`BrowseName`, read using `ReferenceDescription.ReferenceTypeId`, not from
+`ReferenceDescription.BrowseName` (which names the target object). A failed
+catalog browse degrades to the relationship types available from the mapped
+model; failed or empty names for references during the model browse still abort
+that browse rather than exposing target-object names as relationship types.
+For a published OPC UA relationship, `relationshipId` is the namespace member
+name (the ReferenceType BrowseName), while `elementId` is the unique API
+identifier and may be namespace-qualified to resolve collisions. `displayName`
+uses the ReferenceType DisplayName when available, falling back to BrowseName.
+Object relationship keys and `sourceRelationship` use the registered
+`elementId`, not the display label.
 
 The `namespaceUri` filter uses exact namespace identifiers, including scheme and
 trailing slash. An empty result is valid when no mapped relationships belong to

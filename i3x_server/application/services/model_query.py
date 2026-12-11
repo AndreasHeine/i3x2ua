@@ -8,17 +8,20 @@ relationship types, and objects).
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Any
 
 from i3x_server.application.errors import ApplicationServiceError
 from i3x_server.config.settings import get_settings
-from i3x_server.domain.ports.opcua import OpcUaClientProtocol, OpcUaNamespaceInfo
+from i3x_server.domain.ports.opcua import OpcUaClientProtocol, OpcUaNamespaceInfo, OpcUaReferenceTypeInfo
 from i3x_server.domain.utils import (
     I3X_NAMESPACE_URI,
+    display_name_for_uri,
     namespace_display_name,
     normalize_namespace_uri,
 )
 from i3x_server.logging_format import log_upstream_failure
+from i3x_server.model.mapper import classify_opcua_reference
 from i3x_server.schemas.state import BuildResult
 from i3x_server.version import get_server_version
 
@@ -189,12 +192,13 @@ def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str,
             reverse_display = model.graph_relationship_display_name_by_id.get(
                 reverse_name, reverse_name.rsplit(":", 1)[-1]
             )
+        relationship_id = name.rsplit(";", 1)[-1].split("=", 1)[-1] if name.startswith("nsu=") else name
         items.append(
             {
                 "elementId": name,
                 "displayName": display_name,
                 "namespaceUri": namespace_uri,
-                "relationshipId": name,
+                "relationshipId": relationship_id,
                 "reverseOf": reverse_name,
             }
         )
@@ -204,17 +208,179 @@ def _relationship_type_items(model: BuildResult | None = None) -> list[dict[str,
             # reverse of another forward; a second record would duplicate the elementId and leave
             # a dangling `reverseOf` chain.
             continue
+        inverse_relationship_id = (
+            reverse_name.rsplit(";", 1)[-1].split("=", 1)[-1]
+            if reverse_name.startswith("nsu=")
+            else reverse_name
+        )
         items.append(
             {
                 "elementId": reverse_name,
                 "displayName": reverse_display,
                 "namespaceUri": namespace_uri,
-                "relationshipId": reverse_name,
+                "relationshipId": inverse_relationship_id,
                 "reverseOf": name,
             }
         )
         emitted.add(reverse_name)
     return items
+
+
+def _catalog_relationship_type_items(
+    items: list[dict[str, str]],
+    reference_types: list[OpcUaReferenceTypeInfo],
+) -> list[dict[str, str]]:
+    """Append unused, concrete graph ReferenceTypes with a registered reverse relationship."""
+    reserved_names = {"HasParent", "HasChildren", "HasComponent", "ComponentOf", "OrganizedBy"}
+    base_by_key: dict[tuple[str, str], dict[str, str]] = {}
+    for item in items:
+        # Synthetic inverses and reserved i3X relationships are registry entries, not
+        # declarations of an OPC UA ReferenceType with the same BrowseName.
+        if item["elementId"].startswith("inverseOf_") or item["elementId"] in reserved_names:
+            continue
+        base_by_key.setdefault((item["namespaceUri"], item["relationshipId"]), item)
+
+    reference_types_by_key: dict[tuple[str, str], OpcUaReferenceTypeInfo] = {}
+    ambiguous_keys: set[tuple[str, str]] = set()
+    for reference_type in reference_types:
+        namespace_uri = reference_type.namespace_uri
+        name = reference_type.browse_name
+        if not namespace_uri or not name or reference_type.is_abstract is not False:
+            continue
+        relationship_class = classify_opcua_reference(
+            reference_type_node_id=reference_type.node_id,
+            reference_browse_name=name,
+            supertype_browse_names=list(reference_type.supertype_browse_names),
+        )
+        if relationship_class != "graph":
+            continue
+        key = (namespace_uri, name)
+        if key in reference_types_by_key:
+            ambiguous_keys.add(key)
+            continue
+        reference_types_by_key[key] = reference_type
+    for key in ambiguous_keys:
+        logger.warning("Skipping ambiguous OPC UA ReferenceType BrowseName namespace_uri=%s browse_name=%s", *key)
+        reference_types_by_key.pop(key, None)
+
+    declaration_by_key = dict(reference_types_by_key)
+    catalog_by_key: dict[tuple[str, str], OpcUaReferenceTypeInfo] = {}
+    for key, reference_type in reference_types_by_key.items():
+        existing = base_by_key.get(key)
+        if existing is None:
+            catalog_by_key[key] = reference_type
+            continue
+        # An observed graph type keeps the canonical OPC UA elementId, but uses the
+        # source's human-readable DisplayName and unqualified BrowseName member.
+        existing["displayName"] = reference_type.display_name or reference_type.browse_name
+        existing["relationshipId"] = reference_type.browse_name
+
+    if not catalog_by_key:
+        return items
+
+    name_counts = Counter(item["relationshipId"] for item in items)
+    name_counts.update(name for _, name in catalog_by_key)
+    claimed_ids = {item["elementId"] for item in items}
+    id_by_key = {key: item["elementId"] for key, item in base_by_key.items()}
+
+    def allocate_id(name: str, namespace_uri: str, *, reference_type: OpcUaReferenceTypeInfo) -> str | None:
+        del name, namespace_uri
+        expanded_reference_type_id = getattr(reference_type, "expanded_node_id", None)
+        candidate = expanded_reference_type_id or reference_type.node_id
+        if not isinstance(candidate, str) or not candidate:
+            logger.warning("Skipping relationship type with no OPC UA NodeId browse_name=%s", reference_type.browse_name)
+            return None
+        if candidate in claimed_ids:
+            logger.warning("Skipping duplicate OPC UA relationship type id=%s", candidate)
+            return None
+        claimed_ids.add(candidate)
+        return candidate
+
+    new_keys = [key for key in sorted(catalog_by_key) if key not in id_by_key]
+    for key in new_keys:
+        namespace_uri, name = key
+        reference_type = catalog_by_key[key]
+        relationship_id = allocate_id(name, namespace_uri, reference_type=reference_type)
+        if relationship_id is not None:
+            id_by_key[key] = relationship_id
+
+    additions: list[dict[str, str]] = []
+    emitted_ids = set(claimed_ids)
+    for key in new_keys:
+        reference_type = catalog_by_key[key]
+        forward_id = id_by_key.get(key)
+        if forward_id is None:
+            continue
+        namespace_uri, browse_name = key
+        inverse_name = reference_type.inverse_name or ""
+        inverse_key = (namespace_uri, inverse_name)
+        inverse_type = declaration_by_key.get(inverse_key)
+        reverse_id: str | None = None
+        if inverse_type is not None and inverse_type.inverse_name == browse_name:
+            reverse_id = id_by_key.get(inverse_key)
+        elif inverse_key in base_by_key:
+            existing_inverse = base_by_key[inverse_key]
+            if existing_inverse["reverseOf"] == forward_id:
+                reverse_id = existing_inverse["elementId"]
+        elif (
+            inverse_name
+            and inverse_name != browse_name
+            and inverse_name not in reserved_names
+            and not inverse_name.startswith("inverseOf_")
+            and inverse_key not in catalog_by_key
+        ):
+            inverse_reference_type = inverse_type
+            if inverse_reference_type is not None:
+                reverse_id = id_by_key.get(inverse_key)
+                if reverse_id is None:
+                    reverse_id = allocate_id(
+                        inverse_name,
+                        namespace_uri,
+                        reference_type=inverse_reference_type,
+                    )
+                    if reverse_id is not None:
+                        id_by_key[inverse_key] = reverse_id
+            else:
+                reverse_id = f"inverseOf_{forward_id}"
+            if reverse_id is not None:
+                reverse_display_name = inverse_name
+                additions.append(
+                    {
+                        "elementId": reverse_id,
+                        "displayName": reverse_display_name,
+                        "namespaceUri": namespace_uri,
+                        "relationshipId": inverse_name,
+                        "reverseOf": forward_id,
+                    }
+                )
+                emitted_ids.add(reverse_id)
+        if reverse_id is None or reverse_id == forward_id:
+            reverse_id = f"inverseOf_{forward_id}"
+            if reverse_id in emitted_ids:
+                reverse_id = f"{namespace_uri}:{reverse_id}"
+            if reverse_id in emitted_ids:
+                logger.warning("Could not allocate inverse for OPC UA ReferenceType %s", reference_type.node_id)
+                continue
+            emitted_ids.add(reverse_id)
+            additions.append(
+                {
+                    "elementId": reverse_id,
+                    "displayName": f"inverseOf_{reference_type.display_name}",
+                    "namespaceUri": namespace_uri,
+                    "relationshipId": f"inverseOf_{browse_name}",
+                    "reverseOf": forward_id,
+                }
+            )
+        additions.append(
+            {
+                "elementId": forward_id,
+                "displayName": reference_type.display_name,
+                "namespaceUri": namespace_uri,
+                "relationshipId": browse_name,
+                "reverseOf": reverse_id,
+            }
+        )
+    return [*items, *additions]
 
 
 class ModelQueryService:
@@ -251,7 +417,7 @@ class ModelQueryService:
         )
 
     async def get_namespaces(self) -> list[Namespace]:
-        """Retrieve all OPC UA namespaces.
+        """Retrieve upstream namespaces and namespaces used by published relationship types.
 
         Returns:
             List of namespace objects with display names
@@ -261,20 +427,33 @@ class ModelQueryService:
         """
         try:
             if self._namespace_cache is not None:
-                return await self._namespace_cache.namespaces(self.opcua_client)
-            if self._local_namespace_infos is None:
-                self._local_namespace_infos = await self.opcua_client.get_namespace_infos()
-            return [_to_namespace(item) for item in self._local_namespace_infos]
+                namespaces = await self._namespace_cache.namespaces(self.opcua_client)
+            else:
+                if self._local_namespace_infos is None:
+                    self._local_namespace_infos = await self.opcua_client.get_namespace_infos()
+                namespaces = [_to_namespace(item) for item in self._local_namespace_infos]
         except Exception as exc:
             message = "Failed to read OPC UA namespaces"
             log_upstream_failure("OpcUaNamespaceError", message, exc)
             raise ApplicationServiceError(502, "OpcUaNamespaceError", message) from exc
 
+        # Relationship types can use namespaces synthesized by the i3X mapping, which are not
+        # necessarily present in the upstream OPC UA NamespaceArray. Keep the upstream snapshot
+        # untouched and merge against the current model on each call.
+        merged = list(namespaces)
+        known_uris = {item.uri for item in merged}
+        relationship_items = await self.get_relationship_types()
+        relationship_namespace_uris = {item["namespaceUri"] for item in relationship_items}
+        for uri in sorted(relationship_namespace_uris - known_uris):
+            display_name = "i3X" if uri == I3X_NAMESPACE_URI else display_name_for_uri(uri)
+            merged.append(Namespace(uri=uri, displayName=display_name))
+        return merged
+
     async def get_relationship_types(
         self,
         namespace_uri: str | None = None,
     ) -> list[Any]:
-        """Retrieve relationship types with optional namespace filtering.
+        """Retrieve mapped graph types and safe declared ReferenceTypes.
 
         Args:
             namespace_uri: Optional namespace URI filter
@@ -283,6 +462,19 @@ class ModelQueryService:
             List of relationship type responses
         """
         items = _relationship_type_items(self.model)
+        get_reference_types = getattr(self.opcua_client, "get_reference_types", None)
+        if callable(get_reference_types):
+            try:
+                reference_types = await get_reference_types()
+            except Exception as exc:
+                log_upstream_failure(
+                    "OpcUaReferenceTypeError",
+                    "Failed to read OPC UA ReferenceType declarations; using mapped relationship types only",
+                    exc,
+                )
+                reference_types = []
+            if isinstance(reference_types, list):
+                items = _catalog_relationship_type_items(items, reference_types)
         if namespace_uri is None:
             return items
         # Namespace comparison follows mapping profile rule 6: canonicalized URIs,

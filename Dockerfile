@@ -1,7 +1,7 @@
 # Base images are pinned by digest, not by tag: a tag names whatever upstream publishes next, so a
 # rebuild - or anyone with registry write access - changes what the image contains without changing
 # this file. Renovate proposes digest updates (.github/renovate.json), so a bump is a reviewed PR.
-FROM python:3.15.3-alpine@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732 AS builder
+FROM python:3.15.3-alpine@sha256:ea999940db7b53a00bca06859e4f9e029f432f6c9a30a5138ef3a6e74925d568 AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -48,7 +48,7 @@ COPY frontend /app/frontend
 RUN --mount=type=cache,target=/root/.npm npm run build
 
 
-FROM python:3.15.3-alpine@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732 AS runtime
+FROM python:3.15.3-alpine@sha256:ea999940db7b53a00bca06859e4f9e029f432f6c9a30a5138ef3a6e74925d568 AS runtime
 
 ARG BUILD_VERSION=master
 

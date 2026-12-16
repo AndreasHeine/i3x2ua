@@ -110,7 +110,7 @@ def _configure_test_app(app: FastAPI) -> None:
                 name="Machine",
                 kind="asset",
                 type=None,
-                children=[property_id, action_id],
+                children=[action_id],
                 source_node_id="ns=2;s=Machine",
                 source_type_id="ns=1;i=1001",
             ),
@@ -141,10 +141,22 @@ def _configure_test_app(app: FastAPI) -> None:
             ),
         },
         root_ids=[root_id, "sensor-root"],
-        children_by_id={root_id: [property_id, action_id], "sensor-root": [], property_id: [], action_id: []},
+        children_by_id={root_id: [action_id], "sensor-root": [], property_id: [], action_id: []},
         instances_by_type_id={"ns=1;i=1001": [root_id], "ns=1;i=1002": ["sensor-root"]},
         property_to_node={property_id: "ns=2;s=Temperature"},
         action_to_method={action_id: ("ns=2;s=Machine", "ns=2;s=Reset")},
+        hierarchy_children_by_id={root_id: [action_id], "sensor-root": [], property_id: [], action_id: []},
+        hierarchy_parent_by_id={action_id: root_id},
+        composition_children_by_id={root_id: [property_id], "sensor-root": [], property_id: [], action_id: []},
+        composition_parent_by_id={property_id: root_id},
+        i3x_hierarchy_relationships={
+            "HasChildren": {root_id: [action_id]},
+            "HasParent": {action_id: [root_id]},
+        },
+        i3x_composition_relationships={
+            "HasComponent": {root_id: [property_id]},
+            "ComponentOf": {property_id: [root_id]},
+        },
     )
     app.state.opcua_client = FakeOpcUaClient(object_types=_api_object_types())
     app.state.subscription_service = SubscriptionService(app.state.opcua_client, interval_seconds=1)
@@ -380,8 +392,13 @@ def test_v1_objecttypes_opcua_metadata_contract(client: TestClient) -> None:
     assert thresholds_def["properties"]["max"]["type"] == "number"
     assert isinstance(first["related"], dict)
     assert [item["elementId"] for item in first["related"]["instances"]] == ["asset-root"]
-    assert first["related"]["instances"][0]["metadata"]["relationships"]["HasChildren"] == ["action-def"]
-    assert first["related"]["instances"][0]["metadata"]["relationships"]["HasComponent"] == ["property-abc"]
+    assert "relationships" not in first["related"]["instances"][0]["metadata"]
+    related_response = client.post("/v1/objects/related", json={"elementIds": ["asset-root"]})
+    assert related_response.status_code == 200
+    related = related_response.json()
+    related_edges = related["results"][0]["result"]
+    assert any(edge["sourceRelationship"] == "HasChildren" for edge in related_edges)
+    assert any(edge["sourceRelationship"] == "HasComponent" for edge in related_edges)
 
     synthetic = next(
         item for item in payload["result"] if item["sourceTypeId"] == "nsu=http://example.com/custom;i=3001"

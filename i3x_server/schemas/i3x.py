@@ -21,5 +21,4 @@ class ModelNode(BaseModel):
     is_composition: bool = False
     semantic_role: SemanticRole = "unknown"
     mapping_confidence: MappingConfidence = "medium"
-    relationships: dict[str, list[str]] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)

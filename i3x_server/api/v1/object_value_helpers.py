@@ -35,7 +35,9 @@ from i3x_server.api.v1.contracts import (
     ModelMetricsResponse,
     ModelQualityMetrics,
     ModelRelationshipMetrics,
+    ModelSemanticMappingMetrics,
     ModelVolumeMetrics,
+    SemanticMappingDiagnostic,
     ValueUpdateItemRequest,
     validate_write_element_id,
 )
@@ -715,18 +717,28 @@ def _build_model_metrics(model: BuildResult) -> ModelMetricsResponse:
             _increment_counter(applied_profile_counts, profile_id)
 
     relationship_name_counts: dict[str, int] = {}
-    for per_source in model.relationships_by_id.values():
-        for relationship_name, targets in per_source.items():
-            if not isinstance(relationship_name, str) or not relationship_name:
-                continue
-            relationship_name_counts[relationship_name] = relationship_name_counts.get(relationship_name, 0) + len(
-                targets
-            )
+    for _parent_id, child_ids in model.hierarchy_children_by_id.items():
+        if child_ids:
+            relationship_name_counts["HasChildren"] = relationship_name_counts.get("HasChildren", 0) + len(child_ids)
+            relationship_name_counts["HasParent"] = relationship_name_counts.get("HasParent", 0) + len(child_ids)
+    for _parent_id, child_ids in model.composition_children_by_id.items():
+        if child_ids:
+            relationship_name_counts["HasComponent"] = relationship_name_counts.get("HasComponent", 0) + len(child_ids)
+            relationship_name_counts["ComponentOf"] = relationship_name_counts.get("ComponentOf", 0) + len(child_ids)
+    for relations in model.graph_related_by_id.values():
+        for relationship_name, _target_id in relations:
+            relationship_name_counts[relationship_name] = relationship_name_counts.get(relationship_name, 0) + 1
 
     hierarchy_edges = sum(len(child_ids) for child_ids in model.hierarchy_children_by_id.values())
     composition_edges = sum(len(child_ids) for child_ids in model.composition_children_by_id.values())
-    graph_edges = sum(len(relations) for relations in model.graph_related_by_id.values())
+    graph_edges = len(model.opcua_graph_edges)
     typed_instances = sum(len(instance_ids) for instance_ids in model.instances_by_type_id.values())
+    decisions_by_status: dict[str, int] = {}
+    diagnostic_decisions = []
+    for decision in model.i3x_semantic_decisions:
+        decisions_by_status[decision.status] = decisions_by_status.get(decision.status, 0) + 1
+        if decision.diagnostic:
+            diagnostic_decisions.append(decision)
 
     metrics = ModelMetricsResponse(
         build=ModelBuildMetrics(
@@ -764,6 +776,20 @@ def _build_model_metrics(model: BuildResult) -> ModelMetricsResponse:
             nodesWithoutNamespace=nodes_without_namespace,
             appliedProfileCounts=applied_profile_counts,
             nodesWithoutProfiles=nodes_without_profiles,
+        ),
+        semanticMapping=ModelSemanticMappingMetrics(
+            decisionsByStatus=decisions_by_status,
+            diagnosticCount=len(diagnostic_decisions),
+            diagnostics=[
+                SemanticMappingDiagnostic(
+                    sourceEdgeId=decision.source_edge_id,
+                    plane=decision.plane,
+                    relationshipId=decision.relationship_id,
+                    status=decision.status,
+                    message=decision.diagnostic or "",
+                )
+                for decision in diagnostic_decisions[:100]
+            ],
         ),
     )
     model._model_metrics_cache = metrics

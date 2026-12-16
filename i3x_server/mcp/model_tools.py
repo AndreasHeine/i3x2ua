@@ -131,8 +131,8 @@ MCP_MODEL_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "targetElementId": {"type": "string", "minLength": 1},
             "relationshipPlanes": {
                 "type": "array",
-                "items": {"type": "string", "enum": ["hierarchy", "composition", "graph"]},
-                "default": ["hierarchy", "composition", "graph"],
+                "items": {"type": "string", "enum": ["hierarchy", "composition", "opcuaGraph"]},
+                "default": ["hierarchy", "composition", "opcuaGraph"],
             },
             "direction": {"type": "string", "enum": ["outgoing", "incoming", "either"], "default": "either"},
             "maxDepth": {"type": "integer", "minimum": 0, "maximum": 32, "default": 8},
@@ -264,10 +264,16 @@ def _resolve_node_ids_to_element_ids(model: BuildResult, node_ids: list[Any]) ->
 
 
 def _model_relationships(model: BuildResult, node: ModelNode) -> dict[str, list[str]]:
-    relationships = model.relationships_by_id.get(node.id)
-    if relationships is not None:
-        return relationships
-    return node.relationships
+    relationships: dict[str, list[str]] = {}
+    for relationship_id, targets in model.i3x_hierarchy_relationships.items():
+        if node.id in targets:
+            relationships[relationship_id] = list(targets[node.id])
+    for relationship_id, targets in model.i3x_composition_relationships.items():
+        if node.id in targets:
+            relationships[relationship_id] = list(targets[node.id])
+    for relationship_id, target_id in model.graph_related_by_id.get(node.id, []):
+        relationships.setdefault(relationship_id, []).append(target_id)
+    return relationships
 
 
 def _mcp_tool_index(model: BuildResult) -> _McpToolIndex:
@@ -315,7 +321,7 @@ def _mcp_tool_index(model: BuildResult) -> _McpToolIndex:
         )
 
         for relationship_type, targets in relationships.items():
-            plane = _relationship_plane(relationship_type)
+            plane = _relationship_plane(relationship_type, model)
             for target_element_id in targets:
                 if target_element_id not in model.nodes_by_id:
                     continue
@@ -328,12 +334,14 @@ def _mcp_tool_index(model: BuildResult) -> _McpToolIndex:
     return index
 
 
-def _relationship_plane(relationship_type: str) -> str:
+def _relationship_plane(relationship_type: str, model: BuildResult) -> str:
+    if relationship_type in model.graph_relationship_names:
+        return "opcuaGraph"
     if relationship_type in {"HasParent", "HasChildren"}:
         return "hierarchy"
     if relationship_type in {"HasComponent", "ComponentOf"}:
         return "composition"
-    return "graph"
+    return "opcuaGraph"
 
 
 def _validate_model_tool_arguments(tool_name: str, arguments: Mapping[str, Any]) -> None:
@@ -408,9 +416,13 @@ def _validate_model_tool_arguments(tool_name: str, arguments: Mapping[str, Any])
     if "relationshipPlanes" in arguments:
         planes = arguments["relationshipPlanes"]
         if not isinstance(planes, list) or any(
-            not isinstance(plane, str) or plane not in {"hierarchy", "composition", "graph"} for plane in planes
+            not isinstance(plane, str) or plane not in {"hierarchy", "composition", "opcuaGraph"} for plane in planes
         ):
-            raise i3x_http_error(400, "Bad Request", "relationshipPlanes must contain hierarchy, composition, or graph")
+            raise i3x_http_error(
+                400,
+                "Bad Request",
+                "relationshipPlanes must contain hierarchy, composition, or opcuaGraph",
+            )
     if "direction" in arguments and (
         not isinstance(arguments["direction"], str) or arguments["direction"] not in {"outgoing", "incoming", "either"}
     ):
@@ -544,7 +556,7 @@ def _get_element_context(model: BuildResult, arguments: Mapping[str, Any]) -> di
                 relationships.append(
                     {
                         "relationshipType": relationship_type,
-                        "plane": _relationship_plane(relationship_type),
+                        "plane": _relationship_plane(relationship_type, model),
                         "target": (
                             _model_node_summary(model, target) if target is not None else {"elementId": target_id}
                         ),
@@ -667,7 +679,7 @@ def _trace_relationship_path(model: BuildResult, arguments: Mapping[str, Any]) -
         if element_id not in model.nodes_by_id:
             raise i3x_http_error(404, "Not Found", f"Model element not found: {element_id}")
 
-    planes = set(arguments.get("relationshipPlanes", ["hierarchy", "composition", "graph"]))
+    planes = set(arguments.get("relationshipPlanes", ["hierarchy", "composition", "opcuaGraph"]))
     direction = arguments.get("direction", "either")
     max_depth = arguments.get("maxDepth", 8)
 
@@ -687,7 +699,7 @@ def _trace_relationship_path(model: BuildResult, arguments: Mapping[str, Any]) -
                 for neighbor_id, relationship_type, plane in index.incoming_by_id[element_id]
                 if plane in planes
             )
-        plane_priority = {"hierarchy": 0, "composition": 1, "graph": 2}
+        plane_priority = {"hierarchy": 0, "composition": 1, "opcuaGraph": 2}
         return sorted(found, key=lambda item: (item[0], plane_priority[item[2]], item[1], item[3]))
 
     queue = deque([(source_id, 0, [{"element": _model_node_summary(model, model.nodes_by_id[source_id])}])])

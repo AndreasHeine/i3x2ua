@@ -97,25 +97,22 @@ memory usage: Python and system allocators may retain freed memory for reuse.
 
 ### Model cache ownership
 
-Each `BuildResult` owns its lazily built reverse-parent index. There is no
-module-global reverse-parent cache retaining a model after it is replaced.
-Once other users release the old model, its nodes and derived index can be
-collected without requiring another parent lookup. Parent lookup precedence
-and index invalidation based on child-index sizes are unchanged.
+`BuildResult` stores separate relationship projections: canonical OPC UA source edges,
+native i3X hierarchy, and native i3X composition. There is no combined
+`relationships_by_id` authority or per-node mixed relationship dictionary. `parentId`
+and `children_by_id` represent only the native hierarchy; composition parents and children
+have their own indexes. The graph registry maps ExpandedNodeId-based OPC UA relationship
+identities to namespace/member metadata and is independent of semantic profiles.
 
-Models built by `ModelBuilder` use each node's validated `relationships`
-dictionary as the canonical container. The `relationships_by_id` index references
-those same dictionaries and target lists rather than retaining duplicate copies.
-Similarly, `children_by_id` references each node's validated `children` list,
-including empty lists on leaf nodes. Hierarchy and composition child indexes
-remain separate because they represent different relationships.
-Each node's metadata and `applied_profile_ids_by_id` also share one profile-ID
-list per node, without sharing mutable lists between different nodes.
-Builder-produced models also share one dictionary between `parent_by_id` and
-`hierarchy_parent_by_id`. Composition and fallback parent mappings remain
-separate, and manually constructed models can still supply independent indexes.
-Consumers should treat these shared model containers as read-only; response
-helpers normalize relationships into separate response containers.
+Builder-produced hierarchy and composition indexes are derived once with the model
+snapshot. Consumers should treat the projection maps as read-only. Internal model
+consumers and MCP navigation select an explicit plane; the standard REST related-object
+response combines representable edges using only `sourceRelationship` and `object`.
+OPC UA graph edges preserve unresolved endpoints without creating placeholder model nodes;
+those edges are omitted from the i3X related-object response.
+
+ModelNode metadata and `applied_profile_ids_by_id` share one profile-ID list per node,
+without sharing mutable lists between different nodes.
 
 ### Object-type schema sharing
 

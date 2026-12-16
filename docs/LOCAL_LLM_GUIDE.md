@@ -187,7 +187,7 @@ discovery.
 | `resolveBrowsePath` | Resolve exactly one of `path`, `segments`, or `qualifiedSegments`; returns all matches in a `matches` array. |
 | `getBrowsePath` | Return display-name path/segments and namespace-qualified BrowseName segments for `{"elementId":"..."}`. |
 | `getInstancesOfType` | List instances for `{"typeElementId":"...","includeSubtypes":true}`. |
-| `getChildren` | List direct children for `{"elementId":"...","plane":"hierarchy"}`; also supports `composition` and outgoing `graph` neighbors. |
+| `getChildren` | List direct children for `{"elementId":"...","plane":"hierarchy"}`; also supports native `composition` and outgoing original OPC UA `opcuaGraph` neighbors. |
 | `getCompositionProperties` | List recursive composition properties for `{"elementIds":["...","..."]}`, without reading values. |
 | `findElementsByName` | Last-resort lookup for a specific likely name after focused search or traversal fails; matches display-name substrings only. |
 | `findElementsByNamespace` | Last-resort lookup for a specific target when its exact `namespaceUri` is already known. |

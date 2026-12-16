@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 
 import i3x_server.api.mcp.resources as mcp_resources
 from i3x_server.mcp import get_api_prefix, load_overrides
+from i3x_server.schemas.state import OpcUaGraphEdge
 from tests.conftest import _client_with_env, fastapi_app
 
 
@@ -586,6 +588,38 @@ def test_mcp_resource_read_rest(client: TestClient) -> None:
     assert len(contents) == 1
     assert contents[0]["uri"] == "i3x://openapi"
     assert contents[0]["mimeType"] == "application/json"
+
+
+def test_mcp_root_resource_exposes_unresolved_opcua_graph_endpoints(client: TestClient) -> None:
+    model = fastapi_app(client).state.model_cache
+    source_expanded_id = "nsu=urn:plant;s=Root"
+    target_expanded_id = "nsu=urn:external;s=NotDiscovered"
+    relationship_id = "nsu=urn:references;i=5001"
+    model.nodes_by_id["asset-root"].metadata["expandedNodeId"] = source_expanded_id
+    model.element_id_by_expanded_node_id[source_expanded_id] = "asset-root"
+    model.opcua_graph_edges = (
+        OpcUaGraphEdge(
+            edge_id=f"{source_expanded_id}|{relationship_id}|{target_expanded_id}",
+            source_node_id="ns=2;s=Root",
+            target_node_id="ns=3;s=NotDiscovered",
+            reference_type_id="ns=4;i=5001",
+            reference_browse_name="ConnectedTo",
+            reference_type_namespace_uri="urn:references",
+            expanded_source_node_id=source_expanded_id,
+            expanded_target_node_id=target_expanded_id,
+            expanded_reference_type_id=relationship_id,
+        ),
+    )
+    model.graph_relationship_inverse_by_id[relationship_id] = relationship_id
+
+    response = client.post("/mcp/resources/read", json={"uri": "i3x://roots/asset-root"})
+
+    assert response.status_code == 200
+    root = json.loads(response.json()["contents"][0]["text"])
+    edge = next(item for item in root["opcuaGraphEdges"] if item["sourceRelationship"] == relationship_id)
+    assert edge["targetNodeId"] == "ns=3;s=NotDiscovered"
+    assert edge["targetElementId"] is None
+    assert edge["isUnresolved"] is True
 
 
 def test_mcp_resource_read_rest_unknown_uri(client: TestClient) -> None:

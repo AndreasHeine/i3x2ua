@@ -92,9 +92,9 @@ _GENERIC_PROFILE = SemanticProfile(
     priority=10,
     # The generic profile does not constrain the namespace URI, allowing it to match any type definition hierarchy.
     namespace_uri="",
-    hierarchy_references=("Organizes", "HasAddIn", "HasChild", "HierarchicalReferences"),
+    hierarchy_references=("Organizes", "HasAddIn", "HasChild", "HasEventSource", "HierarchicalReferences"),
     composition_references=("HasComponent", "HasOrderedComponent", "HasStructuredComponent", "HasProperty"),
-    graph_references=("NonHierarchicalReferences", "HasEventSource", "HasNotifier"),
+    graph_references=("NonHierarchicalReferences", "HasNotifier"),
 )
 
 _MACHINERY_PROFILE = SemanticProfile(

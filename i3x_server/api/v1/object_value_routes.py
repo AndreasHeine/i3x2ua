@@ -94,9 +94,10 @@ def _composition_truncation_detail(response: Response) -> ResponseDetail:
     summary="Query related objects",
     description=(
         "Return all objects related to the requested elements across all relationship planes: "
-        "hierarchy (`HasChildren`, `HasParent`), composition (`HasComponent`, `ComponentOf`), "
-        "and graph (custom/non-hierarchical). "
-        "Use `relationshipType` to filter results to a specific named relationship. "
+        "native hierarchy (`HasChildren`, `HasParent`), native composition (`HasComponent`, `ComponentOf`), "
+        "and original OPC UA graph references. "
+        "Use `relationshipType` to filter results to a specific named relationship. Unresolved graph edges "
+        "and graph relationships without a registered namespace are omitted. "
         "Failing items include an item-level `responseDetail` alongside `error`."
     ),
 )

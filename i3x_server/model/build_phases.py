@@ -17,6 +17,7 @@ from i3x_server.domain.ports.opcua import (
     OpcUaClientProtocol,
     OpcUaNamespaceInfo,
     OpcUaNodeInfo,
+    OpcUaReferenceTypeInfo,
     OpcUaTypeDefinitionInfo,
 )
 from i3x_server.model.semantic_profiles import (
@@ -46,6 +47,23 @@ async def collect_namespace_infos(
         if isinstance(namespace_info.uri, str) and namespace_info.uri
     }
     return namespace_infos, namespace_uri_by_index
+
+
+async def collect_reference_type_infos(opcua_client: OpcUaClientProtocol) -> list[OpcUaReferenceTypeInfo]:
+    """ReferenceType declarations, including canonical IDs and OPC UA inverse names.
+
+    A missing or failed declaration browse leaves observed references usable; graph traversal
+    then keeps the forward ReferenceType identity for both directions instead of inventing one.
+    """
+    get_reference_types = getattr(opcua_client, "get_reference_types", None)
+    if not callable(get_reference_types):
+        return []
+    try:
+        reference_types = await get_reference_types()
+    except Exception:
+        logger.warning("ReferenceType declaration resolution failed", exc_info=True)
+        return []
+    return [item for item in reference_types if isinstance(item, OpcUaReferenceTypeInfo)]
 
 
 async def resolve_reference_supertypes(

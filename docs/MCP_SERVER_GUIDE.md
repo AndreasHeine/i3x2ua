@@ -14,8 +14,9 @@ Related documents:
 
 ## 60-second overview
 
-- i3x2ua turns an OPC UA address space into an i3X graph: **objects**, **types**,
-  and three relationship planes (**hierarchy**, **composition**, **graph**).
+- i3x2ua turns an OPC UA address space into a model with three separate relationship
+  projections: native i3X **hierarchy**, native i3X **composition**, and original
+  **OPC UA graph** references (`opcuaGraph`).
 - The MCP server exposes that graph as tools, prompts, and resources over
   JSON-RPC at `/mcp`.
 - MCP is **off by default**: set `I3X_ENABLE_MCP=1` and restart.
@@ -73,7 +74,7 @@ by the shipped overrides.
 | Tool | What it does | Arguments | Limits |
 |---|---|---|---|
 | `queryRelatedObjectsV1` | Follows relationships from a few real `elementIds`: components, properties, Memory, DataBlocks | `body.elementIds`, optional `body.relationshipType`, `body.includeMetadata`, `body.limit`, `body.offset` | 50 related objects per source per page, `limit` max 500 |
-| `getChildren` | Direct children in one plane | `elementId`, `plane` (`hierarchy`/`composition`/`graph`), `limit`, `offset` | page default 50 |
+| `getChildren` | Direct children in one plane | `elementId`, `plane` (`hierarchy`/`composition`/`opcuaGraph`), `limit`, `offset` | page default 50 |
 | `getCompositionProperties` | Properties belonging to a few objects | `elementIds` (max 50), `limit`, `offset` | page default 50 |
 | `getElementContext` | One call that returns an element plus ancestors, children, relationships, type and metadata | `elementId`, `ancestorDepth`, `childLimit`, `relationshipLimit`, `includeChildren`, `includeRelationships`, `includeTypeAndMetadata` | depth ≤ 32 (default 3), limits ≤ 500 (defaults 100) |
 | `summarizeSubtree` | Overview of a subtree without dumping every node | `rootElementId`, `maxDepth`, `includeHierarchy`, `includeComposition`, `includeProperties`, `includeActions`, `maxNodes` | depth ≤ 32 (default 4), nodes ≤ 500 (default 200) |
@@ -482,7 +483,7 @@ The model builder classifies nodes with semantic profiles (see
 | `priority` | yes | Higher wins first; ties put custom profiles before remaining built-ins |
 | `namespace_uri` | yes | Canonical namespace URI matched against the instance type's ancestry (`""` = any) |
 | `known_types` | no | Type BrowseNames that identify the profile |
-| `hierarchy_references` / `composition_references` / `graph_references` | no | Relationship aliases per plane, honoring the existing classification rules |
+| `hierarchy_references` / `composition_references` / `graph_references` | no | Semantic interpretation aliases per native plane; they never control preservation of the OPC UA source graph |
 | `overrides` | no | Per-type rules: `type_name`, optional `namespace_uri`, optional `semantic_role`, optional `force_hierarchy`/`force_composition` |
 
 Rules worth knowing:

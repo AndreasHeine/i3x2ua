@@ -26,6 +26,7 @@ from i3x_server.domain.ports.opcua import (
     OpcUaObjectTypeInfo,
     OpcUaObjectTypeMemberInfo,
     OpcUaOperationalLimits,
+    OpcUaReferenceTypeInfo,
     OpcUaRequestMetrics,
     OpcUaRuntimeMetrics,
     OpcUaSubscriptionCapabilities,
@@ -175,10 +176,12 @@ class FakeOpcUaClient:
         *,
         namespace_infos: list[OpcUaNamespaceInfo] | None = None,
         object_types: list[OpcUaObjectTypeInfo] | None = None,
+        reference_types: list[OpcUaReferenceTypeInfo] | None = None,
         error: Exception | None = None,
     ) -> None:
         self._namespace_infos = namespace_infos if namespace_infos is not None else list(_DEFAULT_NAMESPACE_INFOS)
         self.object_types = object_types if object_types is not None else _default_object_types()
+        self.reference_types = reference_types if reference_types is not None else []
         self._error = error
         self.values: dict[str, Any] = {"ns=2;s=Temperature": 42.5}
         self.writable_by_node_id: dict[str, bool] = {"ns=2;s=Temperature": True}
@@ -251,6 +254,11 @@ class FakeOpcUaClient:
         self._runtime_metrics.object_type_reads += 1
         self._runtime_metrics.object_type_count_last = len(self.object_types)
         return self.object_types
+
+    async def get_reference_types(self) -> list[OpcUaReferenceTypeInfo]:
+        if self._error is not None:
+            raise self._error
+        return self.reference_types
 
     async def browse_tree(self) -> list[OpcUaNodeInfo]:
         # The model is built from the fixture's static node table, not from a tree walk.

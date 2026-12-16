@@ -63,8 +63,7 @@ def test_v1_objecttypes(client: TestClient) -> None:
     assert thresholds_def["properties"]["max"]["type"] == "number"
     assert isinstance(first["related"], dict)
     assert [item["elementId"] for item in first["related"]["instances"]] == ["asset-root"]
-    assert first["related"]["instances"][0]["metadata"]["relationships"]["HasChildren"] == ["action-def"]
-    assert first["related"]["instances"][0]["metadata"]["relationships"]["HasComponent"] == ["property-abc"]
+    assert "relationships" not in first["related"]["instances"][0]["metadata"]
 
     synthetic = next(
         item for item in payload["result"] if item["sourceTypeId"] == "nsu=http://example.com/custom;i=3001"

@@ -5,12 +5,12 @@ Demonstrates an efficient discovery pattern against any i3X server (such as
 this project's OPC UA-backed implementation):
 
   1. GET  /info                   - capability/health check
-  2. GET  /objects?root=true      - seed the tree, metadata inline
-  3. POST /objects/list           - batched breadth-first expansion via
-                                        metadata.relationships (no per-node
-                                        /objects/related round-trips)
-  4. POST /objecttypes/query      - batched, cached type/schema resolution
-  5. POST /objects/value          - batched value read, matched back to
+  2. GET  /objects?root=true      - seed native hierarchy roots
+  3. POST /objects/related       - batched breadth-first expansion using
+                                         standard relationship identities
+  4. POST /objects/list           - refresh discovered objects in batches
+  5. POST /objecttypes/query      - batched, cached type/schema resolution
+  6. POST /objects/value          - batched value read, matched back to
                                         schema property names via displayName
 
 Usage:
@@ -58,6 +58,17 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 _BATCH_SIZE = 50  # keep request bodies small and avoid server-side partial-content limits
+_HIERARCHY_RELATIONSHIPS = {"HasParent", "HasChildren"}
+_COMPOSITION_RELATIONSHIPS = {"HasComponent", "ComponentOf"}
+
+
+def _relationship_plane(relationship_id: str) -> str:
+    """Infer the standard i3X plane; other registered IDs identify OPC UA graph types."""
+    if relationship_id in _HIERARCHY_RELATIONSHIPS:
+        return "hierarchy"
+    if relationship_id in _COMPOSITION_RELATIONSHIPS:
+        return "composition"
+    return "opcuaGraph"
 
 
 class I3XRequestError(Exception):
@@ -74,7 +85,7 @@ class DiscoveredObject:
     display_name: str
     type_element_id: str
     is_composition: bool
-    relationships: dict[str, Any] = field(default_factory=dict)
+    relationships_by_plane: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     parent_id: str | None = None  # set during BFS expansion; None means "root so far"
 
 
@@ -217,6 +228,18 @@ class I3XClient:
         self._report_failures("POST /objects/list", failures)
         return results
 
+    def related_objects(self, element_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Batched relationship traversal; standard relationship IDs identify native planes."""
+        related_by_source: dict[str, list[dict[str, Any]]] = {}
+        failures: list[str] = []
+        for payload in self._batch_post("/objects/related", element_ids, {}):
+            failures.extend(self._failed_element_ids(payload))
+            for item in payload.get("results", []):
+                if item.get("success"):
+                    related_by_source[item["elementId"]] = item["result"]
+        self._report_failures("POST /objects/related", failures)
+        return related_by_source
+
     def query_object_types(self, type_element_ids: list[str]) -> list[dict[str, Any]]:
         """Batched, cache-aware ObjectType/schema resolution."""
         missing = [tid for tid in type_element_ids if tid not in self.object_types_by_id]
@@ -244,9 +267,9 @@ class I3XClient:
     def discover(self, max_nodes: int = 200, max_depth: int | None = None) -> None:
         """Breadth-first discovery seeded from root objects.
 
-        Uses metadata.relationships (HasChildren/HasComponent) returned inline
-        instead of calling /objects/related per node. Stops at whichever of
-        max_nodes / max_depth is hit first - both matter on large address spaces.
+        Traverses explicit related-object edges. `parent_id` is set only by native
+        hierarchy edges; composition and OPC UA graph links stay separate. Stops
+        at whichever of max_nodes / max_depth is hit first.
         """
         roots = self.get_root_objects()
         queue: deque[str] = deque()
@@ -264,18 +287,23 @@ class I3XClient:
             level_ids = list(queue)
             queue.clear()
 
+            edges_by_source = self.related_objects(level_ids)
             parent_by_child_id: dict[str, str] = {}
+            candidate_ids: dict[str, None] = {}
             for element_id in level_ids:
                 obj = self.objects_by_id[element_id]
-                for relationship in ("HasChildren", "HasComponent"):
-                    targets = obj.relationships.get(relationship) or []
-                    if isinstance(targets, str):
-                        targets = [targets]
-                    for target_id in targets:
-                        if target_id and target_id not in self.objects_by_id:
-                            parent_by_child_id[target_id] = element_id
+                obj.relationships_by_plane.clear()
+                for edge in edges_by_source.get(element_id, []):
+                    relationship_id = edge["sourceRelationship"]
+                    plane = _relationship_plane(relationship_id)
+                    target_id = edge["object"]["elementId"]
+                    obj.relationships_by_plane.setdefault(plane, {}).setdefault(relationship_id, []).append(target_id)
+                    if plane == "hierarchy" and relationship_id == "HasChildren":
+                        parent_by_child_id.setdefault(target_id, element_id)
+                    if target_id not in self.objects_by_id:
+                        candidate_ids.setdefault(target_id, None)
 
-            next_ids = list(parent_by_child_id)
+            next_ids = list(candidate_ids)
             if not next_ids:
                 break
 
@@ -306,20 +334,19 @@ class I3XClient:
         self.query_object_types([type_element_id])
 
     def _cache_object(self, raw: dict[str, Any]) -> None:
-        metadata = raw.get("metadata") or {}
         self.objects_by_id[raw["elementId"]] = DiscoveredObject(
             element_id=raw["elementId"],
             display_name=raw["displayName"],
             type_element_id=raw["typeElementId"],
             is_composition=bool(raw.get("isComposition")),
-            relationships=metadata.get("relationships") or {},
         )
 
     def print_tree(self) -> None:
         # O(n): parent_id is set during discover(), no need to rescan all objects per node.
         roots = [o for o in self.objects_by_id.values() if o.parent_id is None]
+        visited: set[str] = set()
         for root in roots:
-            self._print_node(root, indent=0, visited=set())
+            self._print_node(root, indent=0, visited=visited)
 
     def _print_node(self, obj: DiscoveredObject, indent: int, visited: set[str]) -> None:
         # Relationships can be cyclic (a component pointing back at its parent), and the
@@ -334,12 +361,17 @@ class I3XClient:
         marker = "[composition]" if obj.is_composition else ""
         print(f"{'  ' * indent}- {obj.display_name} ({type_name}) {marker}".rstrip())
 
-        children = list(obj.relationships.get("HasChildren") or [])
-        components = list(obj.relationships.get("HasComponent") or [])
+        children = list(obj.relationships_by_plane.get("hierarchy", {}).get("HasChildren", []))
+        components = list(obj.relationships_by_plane.get("composition", {}).get("HasComponent", []))
         for child_id in children + components:
             child = self.objects_by_id.get(child_id)
             if child is not None:
                 self._print_node(child, indent + 1, visited)
+        for relationship_id, targets in obj.relationships_by_plane.get("opcuaGraph", {}).items():
+            for target_id in targets:
+                target = self.objects_by_id.get(target_id)
+                if target is not None:
+                    print(f"{'  ' * (indent + 1)}- [OPC UA {relationship_id}] {target.display_name}")
 
     def print_values_for_composition_roots(self) -> None:
         """Match component values back to their schema property names."""

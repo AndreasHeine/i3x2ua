@@ -30,7 +30,7 @@ from i3x_server.mcp.model_tools import (
 from i3x_server.model.builder import ModelBuilder
 from i3x_server.model.revision import model_revision
 from i3x_server.schemas.i3x import ModelNode
-from i3x_server.schemas.state import BuildResult
+from i3x_server.schemas.state import BuildResult, OpcUaGraphEdge
 
 _ACCESS_ARGUMENTS: dict[str, dict[str, Any]] = {
     "resolveBrowsePath": {
@@ -116,7 +116,38 @@ def model() -> BuildResult:
             "station-a": ["temp", "component", "slash", "action"],
             "component": ["temp2", "station-a"],
         },
-        graph_related_by_id={"station-a": [("Links", "station-b"), ("Other", "station-b"), ("Links", "missing")]},
+        i3x_hierarchy_relationships={
+            "HasChildren": {"root": ["station-b", "station-a"]},
+            "HasParent": {"station-a": ["root"], "station-b": ["root"]},
+        },
+        i3x_composition_relationships={
+            "HasComponent": {
+                "station-a": ["temp", "component", "slash", "action"],
+                "component": ["temp2", "station-a"],
+            },
+            "ComponentOf": {"slash": ["station-a"], "temp2": ["component"]},
+        },
+        graph_related_by_id={
+            "station-a": [
+                ("nsu=urn:test;i=100", "station-b"),
+                ("nsu=urn:test;i=101", "station-b"),
+                ("nsu=urn:test;i=100", "missing"),
+            ]
+        },
+        opcua_graph_edges=(
+            OpcUaGraphEdge(
+                edge_id="nsu=urn:test;i=1|nsu=urn:test;i=100|nsu=urn:test;i=2",
+                source_node_id="ns=2;i=1",
+                target_node_id="ns=2;i=2",
+                reference_type_id="ns=2;i=100",
+                reference_browse_name="Links",
+                reference_type_namespace_uri="urn:test",
+                expanded_source_node_id="nsu=urn:test;i=1",
+                expanded_target_node_id="nsu=urn:test;i=2",
+                expanded_reference_type_id="nsu=urn:test;i=100",
+            ),
+        ),
+        element_id_by_expanded_node_id={"nsu=urn:test;i=1": "station-a", "nsu=urn:test;i=2": "station-b"},
         namespace_uri_by_id={"station-a": "urn:machines", "temp": "urn:machines"},
         browse_name_by_id=browse_name_by_id,
         browse_name_namespace_uri_by_id=browse_name_namespace_uri_by_id,
@@ -520,7 +551,7 @@ def test_inferred_type_instance_lookup_normalizes_indexed_source_id(
     ("arguments", "expected"),
     [
         ({"elementId": "root"}, [["station-a", "Station"], ["station-b", "Station"]]),
-        ({"elementId": "station-a", "plane": "graph"}, [["station-b", "Station"]]),
+        ({"elementId": "station-a", "plane": "opcuaGraph"}, [["station-b", "Station"]]),
         ({"elementId": "station-a", "plane": "composition", "limit": 1}, [["component", "Motor"]]),
         ({"elementId": "station-a", "plane": "hierarchy"}, []),
     ],
@@ -739,10 +770,12 @@ _COMPOSITE_ARGUMENTS: dict[str, dict[str, Any]] = {
 
 def test_mcp_tool_index_is_reused_until_the_revision_changes(model: BuildResult) -> None:
     """Search fields and relationship adjacency are derived once per model revision."""
-    model.relationships_by_id = {"station-a": {"HasComponent": ["temp"]}}
-
     index = _mcp_tool_index(model)
-    assert index.outgoing_by_id["station-a"] == (("temp", "HasComponent", "composition"),)
+    assert {
+        ("temp", "HasComponent", "composition"),
+        ("station-b", "nsu=urn:test;i=100", "opcuaGraph"),
+        ("station-b", "nsu=urn:test;i=101", "opcuaGraph"),
+    }.issubset(set(index.outgoing_by_id["station-a"]))
     assert index.incoming_by_id["temp"] == (("station-a", "HasComponent", "composition"),)
     assert "station" in "".join(index.searchable_by_id["station-a"])
 

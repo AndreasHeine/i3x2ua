@@ -268,7 +268,6 @@ def map_node(
     is_composition: bool = False,
     semantic_role: SemanticRole = "unknown",
     mapping_confidence: MappingConfidence = "medium",
-    relationships: dict[str, list[str]] | None = None,
     metadata: dict[str, object] | None = None,
 ) -> ModelNode:
     kind = infer_kind(node)
@@ -284,6 +283,5 @@ def map_node(
         is_composition=is_composition,
         semantic_role=semantic_role,
         mapping_confidence=mapping_confidence,
-        relationships=relationships or {},
         metadata=metadata or {},
     )

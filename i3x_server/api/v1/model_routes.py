@@ -24,7 +24,10 @@ router = APIRouter(prefix="", tags=["Diagnostics"])
     "/model/metrics",
     response_model=SuccessResponse[ModelMetricsResponse],
     summary="Get model metrics",
-    description=("Return build, topology, quality, coverage, and namespace metrics for the current model snapshot."),
+    description=(
+        "Return build, native hierarchy/composition, OPC UA graph, semantic-mapping decision, quality, coverage, "
+        "and namespace metrics for the current model snapshot."
+    ),
 )
 async def get_model_metrics_v1(
     model: BuildResult = Depends(get_or_build_model),

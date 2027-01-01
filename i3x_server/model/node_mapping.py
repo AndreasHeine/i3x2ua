@@ -75,15 +75,8 @@ def map_nodes(
     namespace_uris = namespace_uri_by_index or {}
     for source_id, opc_node in by_source_node.items():
         mapped_id = graph.mapped_id_by_source[source_id]
-        child_ids = graph.child_ids_by_source.get(source_id, [])
+        child_ids = graph.hierarchy_children_by_id.get(mapped_id, [])
         selected_parent_id_resolved = graph.hierarchy_parent_by_id.get(mapped_id)
-        if selected_parent_id_resolved is None:
-            fallback_parent_source_id = graph.parent_id_by_source.get(mapped_id)
-            selected_parent_id_resolved = (
-                graph.mapped_id_by_source.get(fallback_parent_source_id)
-                if fallback_parent_source_id is not None
-                else None
-            )
         active_profiles_resolved = active_profiles_by_source.get(source_id)
         namespace_uri = namespace_uri_by_source.get(source_id)
         browse_name_namespace_uri = (
@@ -140,7 +133,6 @@ def map_nodes(
             is_composition=bool(composition_children),
             semantic_role=semantic_role,
             mapping_confidence=mapping_confidence,
-            relationships=graph.relationships_by_id.get(mapped_id, {}),
             metadata={
                 "uaNodeId": opc_node.node_id,
                 "expandedNodeId": graph.identity_node_id_by_source[source_id],
@@ -160,7 +152,6 @@ def map_nodes(
             },
         )
         nodes_by_id[mapped.id] = mapped
-        graph.relationships_by_id[mapped.id] = mapped.relationships
         semantic_role_by_id[mapped.id] = semantic_role
         mapping_confidence_by_id[mapped.id] = mapping_confidence
         applied_profile_ids_by_id[mapped.id] = applied_profile_ids
@@ -170,7 +161,11 @@ def map_nodes(
         if isinstance(mapped.type, str) and mapped.type:
             node_id_by_type.setdefault(mapped.type, mapped.id)
 
-        if selected_parent_id_resolved is None:
+        if (
+            selected_parent_id_resolved is None
+            and mapped_id not in graph.composition_parent_by_id
+            and mapped.kind in {"asset", "eventSource"}
+        ):
             root_ids.append(mapped.id)
 
         if mapped.kind == "property":
@@ -181,18 +176,11 @@ def map_nodes(
         if mapped.kind == "action" and opc_node.parent_node_id is not None:
             action_to_method[mapped.id] = (opc_node.parent_node_id, opc_node.node_id)
 
-    # The hierarchy parent wins; nodes without one fall back to the source parent the graph
-    # recorded (composition-only children keep their OPC UA parent for API navigation).
-    parent_id_by_id: dict[str, str | None] = {}
-    for node_id in nodes_by_id:
-        hierarchy_parent = graph.hierarchy_parent_by_id.get(node_id)
-        if hierarchy_parent is not None:
-            parent_id_by_id[node_id] = hierarchy_parent
-            continue
-        parent_source_id = graph.parent_id_by_source.get(node_id)
-        parent_id_by_id[node_id] = (
-            graph.mapped_id_by_source.get(parent_source_id) if parent_source_id is not None else None
-        )
+    # parentId is the native i3X hierarchy projection, never the OPC UA browse parent or a
+    # composition parent. Composition is represented only by its explicit relationship plane.
+    parent_id_by_id: dict[str, str | None] = {
+        node_id: graph.hierarchy_parent_by_id.get(node_id) for node_id in nodes_by_id
+    }
 
     return NodeMappingResult(
         nodes_by_id=nodes_by_id,

@@ -19,6 +19,7 @@ from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo
 # and the variant used when a namespace is genuinely unknown.
 I3X_NAMESPACE_URI = "https://cesmii.org/i3x"
 I3X_UNKNOWN_NAMESPACE_URI = "https://cesmii.org/i3x/unknown"
+OPCUA_SYNTHETIC_INVERSE_PREFIX = "opcua_inverse:"
 
 
 def normalize_namespace_uri(uri: str) -> str:
@@ -107,6 +108,18 @@ def expanded_node_id(node_id: str, namespace_infos: list[OpcUaNamespaceInfo]) ->
         return node_id
 
     return f"nsu={namespace_uri};{identifier}"
+
+
+def synthetic_opcua_inverse_id(reference_type_element_id: str) -> str:
+    """Return a stable i3X identity for an inverse without a declared OPC UA ReferenceType."""
+    return f"{OPCUA_SYNTHETIC_INVERSE_PREFIX}{reference_type_element_id}"
+
+
+def synthetic_opcua_inverse_name(browse_name: str, inverse_name: str | None) -> str:
+    """Use OPC UA InverseName for a synthetic inverse, with a deterministic fallback."""
+    if isinstance(inverse_name, str) and inverse_name.strip():
+        return inverse_name.strip()
+    return f"inverseOf_{browse_name}"
 
 
 def canonical_node_id(node_id: str, namespace_uri_by_index: Mapping[int, str]) -> str | None:

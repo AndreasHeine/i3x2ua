@@ -237,6 +237,20 @@ class ModelContextMetrics(BaseModel):
     nodesWithoutProfiles: int
 
 
+class SemanticMappingDiagnostic(BaseModel):
+    sourceEdgeId: str
+    plane: str
+    relationshipId: str
+    status: str
+    message: str
+
+
+class ModelSemanticMappingMetrics(BaseModel):
+    decisionsByStatus: dict[str, int] = Field(default_factory=dict)
+    diagnosticCount: int
+    diagnostics: list[SemanticMappingDiagnostic] = Field(default_factory=list)
+
+
 class ModelMetricsResponse(BaseModel):
     build: ModelBuildMetrics
     volume: ModelVolumeMetrics
@@ -244,6 +258,7 @@ class ModelMetricsResponse(BaseModel):
     quality: ModelQualityMetrics
     coverage: ModelCoverageMetrics
     context: ModelContextMetrics
+    semanticMapping: ModelSemanticMappingMetrics
 
 
 class ModelNamespaceGapItem(BaseModel):
@@ -283,7 +298,6 @@ class ObjectInstanceMetadata(BaseModel):
     sourceTypeId: str | None = None
     description: str | None = None
     compositionParentId: str | None = None
-    relationships: dict[str, Any] | None = None
     extendedAttributes: dict[str, Any] | None = None
     system: dict[str, Any] | None = None
 
@@ -349,6 +363,8 @@ class GetObjectsRequest(BaseModel):
 
 
 class GetRelatedObjectsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     elementIds: list[str] = Field(min_length=1, max_length=MAX_BULK_ITEMS)
     relationshipType: str | None = None
     includeMetadata: bool = False

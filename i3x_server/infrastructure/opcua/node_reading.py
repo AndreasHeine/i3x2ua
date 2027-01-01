@@ -147,6 +147,7 @@ def to_reference_infos(
                 reference_type_id=reference_type_id,
                 reference_browse_name=reference_browse_name,
                 reference_inverse_name=inverse_names.get(reference_type_id),
+                is_forward=bool(getattr(ref, "IsForward", True)),
             )
         )
     return output

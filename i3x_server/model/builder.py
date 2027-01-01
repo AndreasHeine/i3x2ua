@@ -54,6 +54,7 @@ class ModelBuilder:
         by_source_node: dict[str, OpcUaNodeInfo] = {node.node_id: node for node in opc_nodes}
 
         namespace_infos, namespace_uri_by_index = await build_phases.collect_namespace_infos(self._opcua_client)
+        reference_type_declarations = await build_phases.collect_reference_type_infos(self._opcua_client)
         reference_supertypes_by_id = await build_phases.resolve_reference_supertypes(self._opcua_client, opc_nodes)
         type_definition_hierarchy_by_id = await build_phases.resolve_type_hierarchies(
             self._opcua_client,
@@ -71,6 +72,7 @@ class ModelBuilder:
             opc_nodes=opc_nodes,
             by_source_node=by_source_node,
             namespace_infos=namespace_infos,
+            reference_type_declarations=reference_type_declarations,
             reference_supertypes_by_id=reference_supertypes_by_id,
             type_definition_hierarchy_by_id=type_definition_hierarchy_by_id,
             active_profiles_by_source=active_profiles_by_source,
@@ -103,11 +105,24 @@ class ModelBuilder:
             hierarchy_children_by_id=graph.hierarchy_children_by_id,
             composition_children_by_id=graph.composition_children_by_id,
             graph_related_by_id=graph.graph_related_by_id,
-            relationships_by_id=graph.relationships_by_id,
             graph_relationship_names=graph.graph_relationship_names,
             graph_relationship_namespace_by_id=graph.graph_relationship_namespace_by_id,
             graph_relationship_display_name_by_id=graph.graph_relationship_display_name_by_id,
+            graph_relationship_browse_name_by_id=graph.graph_relationship_browse_name_by_id,
             graph_relationship_inverse_by_id=graph.graph_relationship_inverse_by_id,
+            graph_relationship_inverse_name_by_id=graph.graph_relationship_inverse_name_by_id,
+            opcua_graph_edges=graph.opcua_graph_edges,
+            i3x_semantic_decisions=graph.i3x_semantic_decisions,
+            i3x_hierarchy_relationships={
+                "HasChildren": graph.hierarchy_children_by_id,
+                "HasParent": {child_id: [parent_id] for child_id, parent_id in graph.hierarchy_parent_by_id.items()},
+            },
+            i3x_composition_relationships={
+                "HasComponent": graph.composition_children_by_id,
+                "ComponentOf": {
+                    child_id: [parent_id] for child_id, parent_id in graph.composition_parent_by_id.items()
+                },
+            },
             hierarchy_parent_by_id=graph.hierarchy_parent_by_id,
             composition_parent_by_id=graph.composition_parent_by_id,
             semantic_role_by_id=mapping.semantic_role_by_id,

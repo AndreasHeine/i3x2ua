@@ -5,7 +5,7 @@ from typing import cast
 import pytest
 
 from i3x_server.application.services.model_query import ModelQueryService
-from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaTypeDefinitionInfo
+from i3x_server.domain.ports.opcua import OpcUaNamespaceInfo, OpcUaReferenceTypeInfo, OpcUaTypeDefinitionInfo
 from i3x_server.infrastructure.opcua.client import OpcUaClientProtocol, OpcUaNodeInfo, OpcUaReferenceInfo
 from i3x_server.model.builder import ModelBuilder
 from i3x_server.model.mapper import infer_kind, map_type, stable_i3x_id
@@ -54,15 +54,24 @@ class FakeOpcuaForBuilder:
 async def test_model_builder_shares_validated_relationship_containers() -> None:
     for client in (FakeOpcuaForBuilder(), FakeOpcuaWithOutgoingReferences(), FakeOpcuaWithGraphReference()):
         model = await ModelBuilder(cast(OpcUaClientProtocol, client)).build()
-        for node_id, node in model.nodes_by_id.items():
-            assert model.relationships_by_id[node_id] is node.relationships
-            for name, targets in node.relationships.items():
-                assert model.relationships_by_id[node_id][name] is targets
+        for node in model.nodes_by_id.values():
+            assert not hasattr(node, "relationships")
 
     isolated = await ModelBuilder(cast(OpcUaClientProtocol, FakeOpcuaWithNamespaceInfo("i=85", []))).build()
     node = next(iter(isolated.nodes_by_id.values()))
-    assert node.relationships == {}
-    assert isolated.relationships_by_id[node.id] is node.relationships
+    assert not hasattr(node, "relationships")
+
+
+def _graph_relationship_id(model: BuildResult, member_name: str, namespace_uri: str) -> str:
+    matches = [
+        relationship_id
+        for relationship_id, browse_name in model.graph_relationship_browse_name_by_id.items()
+        if browse_name == member_name
+        and model.graph_relationship_namespace_by_id.get(relationship_id) == namespace_uri
+        and relationship_id in model.graph_relationship_names
+    ]
+    assert len(matches) == 1, (member_name, namespace_uri, matches)
+    return matches[0]
 
 
 @pytest.mark.asyncio
@@ -71,7 +80,7 @@ async def test_model_builder_shares_validated_child_lists() -> None:
         model = await ModelBuilder(cast(OpcUaClientProtocol, client)).build()
         assert model.children_by_id.keys() == model.nodes_by_id.keys()
         for node_id, node in model.nodes_by_id.items():
-            assert model.children_by_id[node_id] is node.children
+            assert model.children_by_id[node_id] == node.children
             assert model.hierarchy_children_by_id[node_id] is not node.children
             assert model.composition_children_by_id[node_id] is not node.children
 
@@ -504,7 +513,7 @@ async def test_model_builder_build_maps_nodes_children_properties_and_actions() 
     property_id = next(iter(result.property_to_node.keys()))
     action_id = next(iter(result.action_to_method.keys()))
     root_id = result.root_ids[0]
-    assert property_id in result.children_by_id[root_id]
+    assert property_id not in result.children_by_id[root_id]
     assert action_id in result.children_by_id[root_id]
     assert result.parent_by_id[action_id] == root_id
     assert property_id not in result.parent_by_id
@@ -518,10 +527,10 @@ async def test_model_builder_build_maps_nodes_children_properties_and_actions() 
     assert result.hierarchy_parent_by_id[action_id] == root_id
     assert result.composition_parent_by_id[property_id] == root_id
 
-    assert result.relationships_by_id[root_id]["HasChildren"] == [action_id]
-    assert result.relationships_by_id[root_id]["HasComponent"] == [property_id]
-    assert result.relationships_by_id[action_id]["HasParent"] == [root_id]
-    assert result.relationships_by_id[property_id]["ComponentOf"] == [root_id]
+    assert result.i3x_hierarchy_relationships["HasChildren"][root_id] == [action_id]
+    assert result.i3x_hierarchy_relationships["HasParent"][action_id] == [root_id]
+    assert result.i3x_composition_relationships["HasComponent"][root_id] == [property_id]
+    assert result.i3x_composition_relationships["ComponentOf"][property_id] == [root_id]
 
     # Containers with composition children are assets, not properties (L3).
     assert result.semantic_role_by_id[root_id] == "asset"
@@ -540,8 +549,8 @@ async def test_model_builder_prefers_outgoing_reference_metadata_when_present() 
 
     assert result.composition_children_by_id[root_id] == [property_id]
     assert result.hierarchy_children_by_id[root_id] == [action_id]
-    assert result.relationships_by_id[root_id]["HasComponent"] == [property_id]
-    assert result.relationships_by_id[root_id]["HasChildren"] == [action_id]
+    assert result.i3x_composition_relationships["HasComponent"][root_id] == [property_id]
+    assert result.i3x_hierarchy_relationships["HasChildren"][root_id] == [action_id]
 
 
 @pytest.mark.asyncio
@@ -586,26 +595,27 @@ async def test_model_builder_stores_graph_relationships_bidirectionally() -> Non
 
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    relationship_id = _graph_relationship_id(result, "Locations", "http://opcfoundation.org/UA/")
+    inverse_id = result.graph_relationship_inverse_by_id[relationship_id]
 
-    assert result.relationships_by_id[machine_id]["Locations"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id]["inverseOf_Locations"] == [machine_id]
-    assert "Locations" in result.graph_relationship_names
-    assert result.graph_relationship_namespace_by_id == {"Locations": "http://opcfoundation.org/UA/"}
+    assert (relationship_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
+    assert relationship_id in result.graph_relationship_names
+    assert result.graph_relationship_namespace_by_id[relationship_id] == "http://opcfoundation.org/UA/"
 
 
 def _assert_symmetric_inverse_registry(result: BuildResult) -> None:
-    """Declared inverse pairs stay unique and point back at their partner (spec :397/:434)."""
+    """Every RelationshipType's registered reverse points back to its forward identity."""
     inverse_by_id = result.graph_relationship_inverse_by_id
     assert len(set(inverse_by_id.values())) == len(inverse_by_id)
     for relationship_id, reverse_id in inverse_by_id.items():
-        assert reverse_id != relationship_id
         if reverse_id in inverse_by_id:
             assert inverse_by_id[reverse_id] == relationship_id
 
 
 @pytest.mark.asyncio
 async def test_model_builder_prefers_the_natural_inverse_relationship() -> None:
-    """The address space's own inverse name wins over an invented `inverseOf_<name>` (spec :397)."""
+    """An InverseName without a reciprocal ReferenceType gets a synthetic inverse identity."""
 
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
@@ -615,13 +625,16 @@ async def test_model_builder_prefers_the_natural_inverse_relationship() -> None:
                     target_node_id="ns=2;s=Sensor",
                     reference_type_id="ns=0;i=32",
                     reference_browse_name="Monitors",
+                    reference_inverse_name="MonitoredBy",
                 )
             ]
             nodes[1].outgoing_references = [
                 OpcUaReferenceInfo(
                     target_node_id="ns=2;s=Machine",
                     reference_type_id="ns=0;i=32",
-                    reference_browse_name="MonitoredBy",
+                    reference_browse_name="Monitors",
+                    reference_inverse_name="MonitoredBy",
+                    is_forward=False,
                 )
             ]
             return nodes
@@ -631,23 +644,26 @@ async def test_model_builder_prefers_the_natural_inverse_relationship() -> None:
 
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    relationship_id = _graph_relationship_id(result, "Monitors", "http://opcfoundation.org/UA/")
+    inverse_id = result.graph_relationship_inverse_by_id[relationship_id]
 
-    assert result.relationships_by_id[machine_id]["Monitors"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id]["MonitoredBy"] == [machine_id]
-    assert "inverseOf_Monitors" not in result.relationships_by_id[sensor_id]
-    assert result.graph_relationship_inverse_by_id["Monitors"] == "MonitoredBy"
-    assert result.graph_relationship_inverse_by_id["MonitoredBy"] == "Monitors"
+    assert (relationship_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
+    assert inverse_id == f"opcua_inverse:{relationship_id}"
+    assert result.graph_relationship_inverse_name_by_id[relationship_id] == "MonitoredBy"
+    assert result.graph_relationship_inverse_by_id[inverse_id] == relationship_id
 
     items = await ModelQueryService(client, result).get_relationship_types()
-    rel_items = {item["elementId"]: item for item in items if item["elementId"] in {"Monitors", "MonitoredBy"}}
-    assert set(rel_items) == {"Monitors", "MonitoredBy"}
-    assert rel_items["Monitors"]["reverseOf"] == "MonitoredBy"
-    assert rel_items["MonitoredBy"]["reverseOf"] == "Monitors"
+    by_id = {item["elementId"]: item for item in items}
+    assert by_id[relationship_id]["reverseOf"] == inverse_id
+    assert by_id[inverse_id]["relationshipId"] == "MonitoredBy"
+    assert by_id[inverse_id]["reverseOf"] == relationship_id
+    assert all("inverseName" not in item for item in items)
 
 
 @pytest.mark.asyncio
-async def test_model_builder_uses_reference_type_inverse_name_attribute() -> None:
-    """An unmodelled reverse direction takes the ``InverseName`` attribute, not a synthetic name."""
+async def test_model_builder_uses_reference_type_inverse_name_for_synthetic_type() -> None:
+    """An unpaired direction uses a registered inverse type derived from its canonical ID."""
 
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
@@ -667,18 +683,22 @@ async def test_model_builder_uses_reference_type_inverse_name_attribute() -> Non
 
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    relationship_id = _graph_relationship_id(result, "HasNotifier", "http://opcfoundation.org/UA/")
+    inverse_id = f"opcua_inverse:{relationship_id}"
 
-    assert result.relationships_by_id[machine_id]["HasNotifier"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id]["NotifierOf"] == [machine_id]
-    assert "inverseOf_HasNotifier" not in result.relationships_by_id[sensor_id]
-    assert result.graph_relationship_inverse_by_id["HasNotifier"] == "NotifierOf"
+    assert (relationship_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
+    assert result.graph_relationship_inverse_name_by_id[relationship_id] == "NotifierOf"
+    assert result.graph_relationship_inverse_by_id[relationship_id] == inverse_id
+    assert result.graph_relationship_inverse_by_id[inverse_id] == relationship_id
+    assert result.graph_relationship_browse_name_by_id[inverse_id] == "NotifierOf"
 
     items = await ModelQueryService(client, result).get_relationship_types()
-    rel_items = {item["elementId"]: item for item in items if item["elementId"] in {"HasNotifier", "NotifierOf"}}
-    assert set(rel_items) == {"HasNotifier", "NotifierOf"}
-    assert rel_items["HasNotifier"]["reverseOf"] == "NotifierOf"
-    assert rel_items["NotifierOf"]["displayName"] == "NotifierOf"
-    assert rel_items["NotifierOf"]["reverseOf"] == "HasNotifier"
+    by_id = {item["elementId"]: item for item in items}
+    assert by_id[relationship_id]["reverseOf"] == inverse_id
+    assert by_id[inverse_id]["reverseOf"] == relationship_id
+    assert by_id[inverse_id]["relationshipId"] == "NotifierOf"
+    assert all("inverseName" not in item for item in items)
 
 
 @pytest.mark.asyncio
@@ -701,6 +721,7 @@ async def test_model_builder_inverse_name_attribute_reuses_mutual_relationship_i
                     target_node_id="ns=2;s=Machine",
                     reference_type_id="ns=1;i=5001",
                     reference_browse_name="NotifierOf",
+                    reference_inverse_name="HasNotifier",
                 )
             ]
             return nodes
@@ -716,17 +737,23 @@ async def test_model_builder_inverse_name_attribute_reuses_mutual_relationship_i
 
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    has_notifier_id = _graph_relationship_id(result, "HasNotifier", "http://opcfoundation.org/UA/")
+    notifier_of_id = _graph_relationship_id(result, "NotifierOf", "urn:example:custom")
 
-    assert result.relationships_by_id[machine_id]["HasNotifier"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id]["NotifierOf"] == [machine_id]
-    assert result.graph_relationship_inverse_by_id["HasNotifier"] == "NotifierOf"
-    assert result.graph_relationship_inverse_by_id["NotifierOf"] == "HasNotifier"
+    assert (has_notifier_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (notifier_of_id, machine_id) in result.graph_related_by_id[sensor_id]
+    assert result.graph_relationship_inverse_by_id[has_notifier_id] == notifier_of_id, (
+        result.graph_relationship_display_name_by_id,
+        result.graph_relationship_namespace_by_id,
+        result.graph_relationship_inverse_by_id,
+    )
+    assert result.graph_relationship_inverse_by_id[notifier_of_id] == has_notifier_id
     _assert_symmetric_inverse_registry(result)
 
 
 @pytest.mark.asyncio
-async def test_model_builder_qualifies_inverse_name_that_is_registered_with_its_own_reverse() -> None:
-    """A foreign inverse keeps its own chain; the forward gets a namespace-qualified inverse id."""
+async def test_model_builder_does_not_reuse_an_unpaired_inverse_browse_name() -> None:
+    """InverseName is metadata unless a reciprocal ReferenceType declaration resolves it."""
 
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
@@ -772,25 +799,94 @@ async def test_model_builder_qualifies_inverse_name_that_is_registered_with_its_
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
     alarm_id = result.node_id_by_name["Alarm"]
-    qualified_inverse = "http://opcfoundation.org/UA/:NotifierOf"
-
-    assert result.graph_relationship_namespace_by_id == {
-        "HasNotifier": "http://opcfoundation.org/UA/",
-        "NotifierOf": "urn:example:custom",
-    }
-    assert result.relationships_by_id[machine_id]["HasNotifier"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id][qualified_inverse] == [machine_id]
-    assert result.relationships_by_id[sensor_id]["NotifierOf"] == [alarm_id]
-    assert result.graph_relationship_inverse_by_id["HasNotifier"] == qualified_inverse
-    assert result.graph_relationship_inverse_by_id["NotifierOf"] == "inverseOf_NotifierOf"
+    has_notifier_id = _graph_relationship_id(result, "HasNotifier", "http://opcfoundation.org/UA/")
+    has_notifier_inverse_id = f"opcua_inverse:{has_notifier_id}"
+    notifier_of_id = _graph_relationship_id(result, "NotifierOf", "urn:example:custom")
+    assert result.graph_relationship_namespace_by_id[has_notifier_id] == "http://opcfoundation.org/UA/"
+    assert result.graph_relationship_namespace_by_id[notifier_of_id] == "urn:example:custom"
+    assert (has_notifier_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (has_notifier_inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
+    assert (notifier_of_id, alarm_id) in result.graph_related_by_id[sensor_id]
+    assert result.graph_relationship_inverse_by_id[has_notifier_id] == has_notifier_inverse_id
+    assert result.graph_relationship_inverse_by_id[has_notifier_inverse_id] == has_notifier_id
+    assert result.graph_relationship_inverse_name_by_id[has_notifier_id] == "NotifierOf"
     _assert_symmetric_inverse_registry(result)
-
     items = await ModelQueryService(client, result).get_relationship_types()
     by_id = {item["elementId"]: item for item in items}
-    assert by_id[qualified_inverse]["displayName"] == "NotifierOf"
-    assert by_id[qualified_inverse]["namespaceUri"] == "http://opcfoundation.org/UA/"
-    assert by_id[qualified_inverse]["reverseOf"] == "HasNotifier"
-    assert by_id["inverseOf_NotifierOf"]["reverseOf"] == "NotifierOf"
+    assert by_id[has_notifier_id]["reverseOf"] == has_notifier_inverse_id
+    assert by_id[has_notifier_inverse_id]["relationshipId"] == "NotifierOf"
+    assert by_id[has_notifier_inverse_id]["reverseOf"] == has_notifier_id
+    assert by_id[notifier_of_id]["reverseOf"] == f"opcua_inverse:{notifier_of_id}"
+    assert all("inverseName" not in item for item in items)
+
+
+@pytest.mark.asyncio
+async def test_model_builder_uses_declared_inverse_reference_type_ids_and_display_names() -> None:
+    class Client(FakeOpcuaWithGraphReference):
+        async def browse_tree(self) -> list[OpcUaNodeInfo]:
+            nodes = await super().browse_tree()
+            nodes[0].outgoing_references = [
+                OpcUaReferenceInfo(
+                    target_node_id="ns=2;s=Sensor",
+                    reference_type_id="ns=2;i=100",
+                    reference_browse_name="RoutesTo",
+                    reference_inverse_name="RoutedFrom",
+                )
+            ]
+            return nodes
+
+        async def get_namespace_infos(self) -> list[OpcUaNamespaceInfo]:
+            return [
+                OpcUaNamespaceInfo(uri="http://opcfoundation.org/UA/", display_name="OPC UA"),
+                OpcUaNamespaceInfo(uri="urn:instances", display_name="Instances"),
+                OpcUaNamespaceInfo(uri="urn:routes", display_name="Routes"),
+            ]
+
+        async def get_reference_types(self) -> list[OpcUaReferenceTypeInfo]:
+            return [
+                OpcUaReferenceTypeInfo(
+                    node_id="ns=2;i=100",
+                    browse_name="RoutesTo",
+                    display_name="Routes To",
+                    namespace_uri="urn:routes",
+                    inverse_name="RoutedFrom",
+                    is_abstract=False,
+                    expanded_node_id="nsu=urn:routes;i=100",
+                ),
+                OpcUaReferenceTypeInfo(
+                    node_id="ns=2;i=101",
+                    browse_name="RoutedFrom",
+                    display_name="Routed From",
+                    namespace_uri="urn:routes",
+                    inverse_name="RoutesTo",
+                    is_abstract=False,
+                    expanded_node_id="nsu=urn:routes;i=101",
+                ),
+            ]
+
+    client = cast(OpcUaClientProtocol, Client())
+    result = await ModelBuilder(client).build()
+
+    machine_id = result.node_id_by_name["Machine"]
+    sensor_id = result.node_id_by_name["Sensor"]
+    forward_id = "nsu=urn:routes;i=100"
+    inverse_id = "nsu=urn:routes;i=101"
+    assert result.graph_relationship_inverse_by_id[forward_id] == inverse_id
+    assert result.graph_relationship_inverse_by_id[inverse_id] == forward_id
+    assert result.graph_relationship_display_name_by_id[forward_id] == "Routes To"
+    assert result.graph_relationship_browse_name_by_id[forward_id] == "RoutesTo"
+    assert result.graph_relationship_inverse_name_by_id[forward_id] == "RoutedFrom"
+    assert (forward_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
+
+    items = await ModelQueryService(client, result).get_relationship_types("urn:routes")
+    by_id = {item["elementId"]: item for item in items}
+    assert by_id[forward_id]["displayName"] == "Routes To"
+    assert by_id[forward_id]["relationshipId"] == "RoutesTo"
+    assert by_id[forward_id]["reverseOf"] == inverse_id
+    assert by_id[inverse_id]["displayName"] == "Routed From"
+    assert by_id[inverse_id]["reverseOf"] == forward_id
+    assert all("inverseName" not in item for item in items)
 
 
 @pytest.mark.asyncio
@@ -821,17 +917,18 @@ async def test_model_builder_never_inverts_reserved_relationship_names() -> None
 
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    relationship_id = _graph_relationship_id(result, "HasNotifierLike", "urn:example:custom")
+    inverse_id = result.graph_relationship_inverse_by_id[relationship_id]
 
-    assert result.relationships_by_id[machine_id]["HasNotifierLike"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id]["inverseOf_HasNotifierLike"] == [machine_id]
-    assert "HasParent" not in result.relationships_by_id[sensor_id]
-    assert result.graph_relationship_inverse_by_id["HasNotifierLike"] == "inverseOf_HasNotifierLike"
+    assert (relationship_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
+    assert inverse_id == f"opcua_inverse:{relationship_id}"
+    assert result.graph_relationship_inverse_name_by_id[relationship_id] == "HasParent"
     _assert_symmetric_inverse_registry(result)
 
 
 @pytest.mark.asyncio
-async def test_model_builder_never_inverts_graph_edges_into_secondary_parent_relationship() -> None:
-    """A graph edge must not invert into the generated `OrganizedBy` secondary-parent edge."""
+async def test_model_builder_preserves_multiple_original_hierarchy_edges_without_synthetic_edges() -> None:
 
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
@@ -874,12 +971,19 @@ async def test_model_builder_never_inverts_graph_edges_into_secondary_parent_rel
 
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    line_id = result.node_id_by_name["Line"]
+    organizes_id = _graph_relationship_id(result, "Organizes", "http://opcfoundation.org/UA/")
+    locations_id = _graph_relationship_id(result, "Locations", "http://opcfoundation.org/UA/")
 
-    assert result.relationships_by_id[sensor_id]["OrganizedBy"] == [machine_id]
-    assert result.relationships_by_id[sensor_id]["inverseOf_Locations"] == [machine_id]
-    assert "OrganizedBy" not in result.graph_relationship_inverse_by_id["Locations"]
-    assert result.graph_relationship_inverse_by_id["Locations"] == "inverseOf_Locations"
-    assert result.graph_relationship_inverse_by_id["OrganizedBy"] == "inverseOf_OrganizedBy"
+    assert (organizes_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (organizes_id, sensor_id) in result.graph_related_by_id[line_id]
+    assert (locations_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert sensor_id not in result.hierarchy_parent_by_id
+    assert any(
+        decision.status == "rejected_conflict" and decision.plane == "hierarchy"
+        for decision in result.i3x_semantic_decisions
+    )
+    assert "OrganizedBy" not in result.graph_relationship_display_name_by_id.values()
     _assert_symmetric_inverse_registry(result)
 
 
@@ -933,19 +1037,25 @@ async def test_model_builder_splits_shared_inverse_names_by_namespace() -> None:
     line_id = result.node_id_by_name["Line"]
     sensor_id = result.node_id_by_name["Sensor"]
 
-    assert result.graph_relationship_inverse_by_id["Feeds"] == "SuppliedBy"
-    assert result.graph_relationship_inverse_by_id["SuppliesTo"] == "http://opcfoundation.org/UA/:SuppliedBy"
-    assert result.relationships_by_id[line_id]["Feeds"] == [sensor_id]
-    assert result.relationships_by_id[sensor_id]["SuppliedBy"] == [line_id]
-    assert result.relationships_by_id[sensor_id]["http://opcfoundation.org/UA/:SuppliedBy"] == [machine_id]
+    supplies_id = _graph_relationship_id(result, "SuppliesTo", "http://opcfoundation.org/UA/")
+    feeds_id = _graph_relationship_id(result, "Feeds", "urn:example:custom")
+    supplies_inverse = result.graph_relationship_inverse_by_id[supplies_id]
+    feeds_inverse = result.graph_relationship_inverse_by_id[feeds_id]
+    assert supplies_inverse == f"opcua_inverse:{supplies_id}"
+    assert feeds_inverse == f"opcua_inverse:{feeds_id}"
+    assert (feeds_id, sensor_id) in result.graph_related_by_id[line_id]
+    assert (feeds_inverse, line_id) in result.graph_related_by_id[sensor_id]
+    assert (supplies_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (supplies_inverse, machine_id) in result.graph_related_by_id[sensor_id]
     _assert_symmetric_inverse_registry(result)
 
     items = await ModelQueryService(client, result).get_relationship_types()
     assert len(items) == len(set(item["elementId"] for item in items))
     by_id = {item["elementId"]: item for item in items}
-    assert by_id["SuppliedBy"]["reverseOf"] == "Feeds"
-    assert by_id["http://opcfoundation.org/UA/:SuppliedBy"]["displayName"] == "SuppliedBy"
-    assert by_id["http://opcfoundation.org/UA/:SuppliedBy"]["reverseOf"] == "SuppliesTo"
+    assert by_id[feeds_inverse]["reverseOf"] == feeds_id
+    assert by_id[supplies_inverse]["relationshipId"] == "SuppliedBy"
+    assert by_id[supplies_inverse]["reverseOf"] == supplies_id
+    assert all("inverseName" not in item for item in items)
 
 
 @pytest.mark.asyncio
@@ -976,24 +1086,35 @@ async def test_graph_relationship_namespace_flows_from_reference_type_to_query(
 
     client = cast(OpcUaClientProtocol, Client())
     result = await ModelBuilder(client).build()
-    assert result.graph_relationship_namespace_by_id == {"Locations": expected_namespace}
+    relationship_id = next(
+        relationship_id
+        for relationship_id, namespace_uri in result.graph_relationship_namespace_by_id.items()
+        if namespace_uri == expected_namespace
+        and result.graph_relationship_display_name_by_id.get(relationship_id) == "Locations"
+    )
+    inverse_id = result.graph_relationship_inverse_by_id[relationship_id]
     service = ModelQueryService(client, result)
     items = await service.get_relationship_types(expected_namespace)
-    assert {item["elementId"] for item in items} == {"Locations", "inverseOf_Locations"}
+    assert {item["elementId"] for item in items} == {relationship_id, inverse_id}
     assert all(item["namespaceUri"] == expected_namespace for item in items)
     assert await service.get_relationship_types("https://opcfoundation.org/UA/") == []
 
 
 @pytest.mark.asyncio
-async def test_graph_relationship_with_unresolved_namespace_fails_explicitly() -> None:
+async def test_graph_relationship_with_unresolved_namespace_retains_indexed_identity() -> None:
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
             nodes = await super().browse_tree()
             nodes[0].outgoing_references[0].reference_type_id = "ns=9;i=5001"
             return nodes
 
-    with pytest.raises(ValueError, match="Cannot resolve namespace for reference type"):
-        await ModelBuilder(cast(OpcUaClientProtocol, Client())).build()
+    result = await ModelBuilder(cast(OpcUaClientProtocol, Client())).build()
+    assert "ns=9;i=5001" in result.opcua_graph_edges[0].reference_type_id or any(
+        edge.reference_type_id == "ns=9;i=5001" for edge in result.opcua_graph_edges
+    )
+    relationship_types = await ModelQueryService(cast(OpcUaClientProtocol, Client()), result).get_relationship_types()
+    assert all(item["namespaceUri"] for item in relationship_types)
+    assert all(item["elementId"] != "ns=9;i=5001" for item in relationship_types)
 
 
 @pytest.mark.asyncio
@@ -1012,21 +1133,25 @@ async def test_graph_relationship_name_collision_qualifies_ids_and_edges() -> No
 
     client = cast(OpcUaClientProtocol, Client())
     result = await ModelBuilder(client).build()
-    expected = {
-        "http://opcfoundation.org/UA/:Locations": "http://opcfoundation.org/UA/",
-        "urn:example:custom:Locations": "urn:example:custom",
-    }
-    assert result.graph_relationship_namespace_by_id == expected
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
+    expected = {
+        relationship_id: namespace_uri
+        for relationship_id, namespace_uri in result.graph_relationship_namespace_by_id.items()
+        if result.graph_relationship_display_name_by_id.get(relationship_id) == "Locations"
+    }
+    assert set(expected.values()) == {"http://opcfoundation.org/UA/", "urn:example:custom"}
     service = ModelQueryService(client, result)
     for relationship_id, namespace_uri in expected.items():
-        assert result.relationships_by_id[machine_id][relationship_id] == [sensor_id]
-        assert result.relationships_by_id[sensor_id][f"inverseOf_{relationship_id}"] == [machine_id]
+        inverse_id = result.graph_relationship_inverse_by_id[relationship_id]
+        assert inverse_id == f"opcua_inverse:{relationship_id}"
+        assert (relationship_id, sensor_id) in result.graph_related_by_id[machine_id]
+        assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
         assert (relationship_id, sensor_id) in result.graph_related_by_id[machine_id]
         items = await service.get_relationship_types(namespace_uri)
-        assert {item["elementId"] for item in items} == {relationship_id, f"inverseOf_{relationship_id}"}
-        assert [item["displayName"] for item in items] == ["Locations", "inverseOf_Locations"]
+        assert {item["elementId"] for item in items} == {relationship_id, inverse_id}
+        assert {item["displayName"] for item in items} == {"Locations", "inverseOf_Locations"}
+        assert all("inverseName" not in item for item in items)
 
 
 @pytest.mark.asyncio
@@ -1046,16 +1171,24 @@ async def test_graph_relationship_reserved_name_keeps_unique_ids(name: str) -> N
     items = await ModelQueryService(client, result).get_relationship_types()
     ids = [item["elementId"] for item in items]
     assert len(ids) == len(set(ids)) == 6
-    graph_id = next(iter(result.graph_relationship_names))
-    assert graph_id == f"http://opcfoundation.org/UA/:{name}"
+    graph_id = next(
+        relationship_id
+        for relationship_id, browse_name in result.graph_relationship_browse_name_by_id.items()
+        if browse_name == name and relationship_id in result.graph_relationship_names
+    )
+    assert graph_id == "nsu=http://opcfoundation.org/UA/;i=32"
     assert result.graph_relationship_display_name_by_id[graph_id] == name
+    inverse_id = result.graph_relationship_inverse_by_id[graph_id]
+    assert inverse_id == f"opcua_inverse:{graph_id}"
+    assert result.graph_relationship_inverse_by_id[inverse_id] == graph_id
     machine_id = result.node_id_by_name["Machine"]
     sensor_id = result.node_id_by_name["Sensor"]
-    assert result.relationships_by_id[machine_id][graph_id] == [sensor_id]
+    assert (graph_id, sensor_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[sensor_id]
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_expanded_qualified_relationship_ids_fail_explicitly() -> None:
+async def test_expanded_relationship_ids_distinguish_member_name_collisions() -> None:
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
             nodes = await super().browse_tree()
@@ -1076,12 +1209,19 @@ async def test_ambiguous_expanded_qualified_relationship_ids_fail_explicitly() -
             ]
             return nodes
 
-    with pytest.raises(ValueError, match="Expanded qualified relationship ID .* is ambiguous"):
-        await ModelBuilder(cast(OpcUaClientProtocol, Client())).build()
+    result = await ModelBuilder(cast(OpcUaClientProtocol, Client())).build()
+    ids_by_member = {
+        namespace_uri: relationship_id
+        for relationship_id, namespace_uri in result.graph_relationship_namespace_by_id.items()
+        if result.graph_relationship_display_name_by_id.get(relationship_id) in {"part:Locations", "Locations"}
+        and relationship_id in result.graph_relationship_names
+    }
+    assert set(ids_by_member) == {"urn:example", "urn:example:part", "urn:other"}
+    assert len(set(ids_by_member.values())) == 3
 
 
 @pytest.mark.asyncio
-async def test_synthetic_secondary_parent_relationship_uses_i3x_namespace() -> None:
+async def test_multiple_opcua_hierarchy_parents_do_not_invent_graph_relationships() -> None:
     class Client(FakeOpcuaWithGraphReference):
         async def browse_tree(self) -> list[OpcUaNodeInfo]:
             nodes = await super().browse_tree()
@@ -1109,15 +1249,13 @@ async def test_synthetic_secondary_parent_relationship_uses_i3x_namespace() -> N
 
     client = cast(OpcUaClientProtocol, Client())
     result = await ModelBuilder(client).build()
-    assert result.graph_relationship_namespace_by_id == {"OrganizedBy": "https://cesmii.org/i3x"}
+    assert "OrganizedBy" not in result.graph_relationship_namespace_by_id
     items = await ModelQueryService(client, result).get_relationship_types("https://cesmii.org/i3x")
     assert {item["elementId"] for item in items} == {
         "HasParent",
         "HasChildren",
         "HasComponent",
         "ComponentOf",
-        "OrganizedBy",
-        "inverseOf_OrganizedBy",
     }
 
 
@@ -1131,12 +1269,15 @@ async def test_model_builder_keeps_has_event_source_as_graph_not_secondary_paren
     results_id = result.node_id_by_name["JobOrderResults"]
 
     assert result.hierarchy_parent_by_id[results_id] == control_id
-    assert result.relationships_by_id[control_id]["HasChildren"] == [results_id]
-    assert result.relationships_by_id[results_id]["HasParent"] == [control_id]
-    assert result.relationships_by_id[server_id]["HasEventSource"] == [results_id]
-    assert result.relationships_by_id[results_id]["inverseOf_HasEventSource"] == [server_id]
-    assert "HasEventSource" in result.graph_relationship_names
-    assert "inverseOf_OrganizedBy" not in result.relationships_by_id[results_id]
+    assert result.i3x_hierarchy_relationships["HasChildren"][control_id] == [results_id]
+    assert result.i3x_hierarchy_relationships["HasParent"][results_id] == [control_id]
+    has_event_source_id = _graph_relationship_id(result, "HasEventSource", "http://opcfoundation.org/UA/")
+    assert (has_event_source_id, results_id) in result.graph_related_by_id[server_id]
+    assert (result.graph_relationship_inverse_by_id[has_event_source_id], server_id) in result.graph_related_by_id[
+        results_id
+    ]
+    assert has_event_source_id in result.graph_relationship_names
+    assert "OrganizedBy" not in result.graph_relationship_display_name_by_id.values()
 
 
 @pytest.mark.asyncio
@@ -1147,8 +1288,8 @@ async def test_model_builder_uses_reference_supertypes_for_subtype_classificatio
     machine_id = result.node_id_by_name["Machine"]
     addon_id = result.node_id_by_name["Addon"]
 
-    assert result.relationships_by_id[machine_id]["HasChildren"] == [addon_id]
-    assert result.relationships_by_id[addon_id]["HasParent"] == [machine_id]
+    assert result.i3x_hierarchy_relationships["HasChildren"][machine_id] == [addon_id]
+    assert result.i3x_hierarchy_relationships["HasParent"][addon_id] == [machine_id]
 
 
 @pytest.mark.asyncio
@@ -1159,8 +1300,14 @@ async def test_model_builder_nonhierarchical_supertype_takes_precedence() -> Non
     machine_id = result.node_id_by_name["Machine"]
     addon_id = result.node_id_by_name["Addon"]
 
-    assert result.relationships_by_id[machine_id]["VendorHasComponentLike"] == [addon_id]
-    assert result.relationships_by_id[addon_id]["inverseOf_VendorHasComponentLike"] == [machine_id]
+    relationship_id = next(
+        relationship_id
+        for relationship_id, member_name in result.graph_relationship_display_name_by_id.items()
+        if member_name == "VendorHasComponentLike" and relationship_id in result.graph_relationship_names
+    )
+    inverse_id = result.graph_relationship_inverse_by_id[relationship_id]
+    assert (relationship_id, addon_id) in result.graph_related_by_id[machine_id]
+    assert (inverse_id, machine_id) in result.graph_related_by_id[addon_id]
 
 
 @pytest.mark.asyncio
@@ -1334,8 +1481,8 @@ async def test_model_builder_profile_relationship_flags_override_reference_class
     assert result.applied_profile_ids_by_id[identification_id] == ["machinery", "generic"]
     assert result.hierarchy_children_by_id[root_id] == [identification_id]
     assert result.composition_children_by_id[root_id] == [temp_id]
-    assert result.relationships_by_id[root_id]["HasChildren"] == [identification_id]
-    assert result.relationships_by_id[root_id]["HasComponent"] == [temp_id]
+    assert result.i3x_hierarchy_relationships["HasChildren"][root_id] == [identification_id]
+    assert result.i3x_composition_relationships["HasComponent"][root_id] == [temp_id]
 
 
 def test_mapper_helper_functions() -> None:

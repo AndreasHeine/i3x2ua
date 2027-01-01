@@ -49,7 +49,10 @@ async def get_info_v1(
     response_model=SuccessResponse[list[Namespace]],
     responses={502: {"model": HttpErrorResponse, "description": "Failed to read upstream OPC UA namespaces."}},
     summary="List namespaces",
-    description="Return all namespaces available in the current model. Supports conditional GET via ETag.",
+    description=(
+        "Return upstream namespaces plus namespaces used by published i3X relationship types. "
+        "Supports conditional GET via ETag."
+    ),
     dependencies=[Depends(enable_etag)],
     openapi_extra=CONDITIONAL_GET_OPENAPI,
     tags=["Exploratory"],
@@ -72,8 +75,9 @@ async def get_namespaces_v1(
     response_model=SuccessResponse[list[RelationshipType]],
     summary="List relationship types",
     description=(
-        "Return the built-in i3X relationships and graph relationship types discovered in the mapped model, "
-        "not all OPC UA ReferenceTypes. Optionally filter by exact namespace URI. "
+        "Return built-in i3X relationships, graph relationship types discovered in the mapped model, and "
+        "safe concrete non-hierarchical OPC UA ReferenceType declarations. Structural and type-metadata "
+        "reference families are represented by i3X mappings. Optionally filter by namespace URI. "
         "Graph types retain their source namespace; colliding names use namespace-qualified IDs. "
         "Supports conditional GET via ETag."
     ),
